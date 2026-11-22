@@ -4,7 +4,6 @@ let currentPage = "overview";
 let currentChannel = "all";
 let currentDateRange = "2025"; // Default langsung menampilkan Tahun 2025
 let supabaseClient = null;
-let supabaseDataClient = null;
 
 const SUPABASE_URL = "https://htjqavjtldidioumraxm.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_rzGMjGk5gBVdy3NNxsxOcA_42_GjQwo";
@@ -20,7 +19,36 @@ const goToLogin = document.getElementById("goToLogin");
 const goToRegister = document.getElementById("goToRegister");
 const logoutButton = document.getElementById("logoutButton");
 const channelFilter = document.getElementById("channelFilter");
+const channelFilterWrap = document.getElementById("channelFilterWrap");
 const dateFilter = document.getElementById("dateFilter");
+const topbarBreadcrumb = document.getElementById("topbarBreadcrumb");
+const sidebar = document.getElementById("sidebar");
+const sidebarOverlay = document.getElementById("sidebarOverlay");
+const openSidebarBtn = document.getElementById("openSidebarBtn");
+const closeSidebarBtn = document.getElementById("closeSidebarBtn");
+
+const PAGE_TITLES = {
+  overview: "Dashboard Ringkasan",
+  calculator: "Kalkulator Simulasi Peluang",
+  funnel: "Tahapan Seleksi",
+  channel: "Perbandingan Jalur",
+  table: "Tabel Tahun & 16 Prodi"
+};
+
+/* ================= MOBILE SIDEBAR DRAWER ================= */
+function closeMobileSidebar() {
+  if (sidebar) sidebar.classList.remove("open");
+  if (sidebarOverlay) sidebarOverlay.classList.remove("open");
+}
+
+if (openSidebarBtn) {
+  openSidebarBtn.addEventListener("click", function () {
+    if (sidebar) sidebar.classList.add("open");
+    if (sidebarOverlay) sidebarOverlay.classList.add("open");
+  });
+}
+if (closeSidebarBtn) closeSidebarBtn.addEventListener("click", closeMobileSidebar);
+if (sidebarOverlay) sidebarOverlay.addEventListener("click", closeMobileSidebar);
 
 /* ================= PAGE SWITCHING & HELPERS ================= */
 function showRegisterPage() {
@@ -69,7 +97,6 @@ function createSupabaseClient() {
 if (goToLogin) goToLogin.addEventListener("click", showLoginPage);
 if (goToRegister) goToRegister.addEventListener("click", showRegisterPage);
 
-// 1. Form Pendaftaran Pengguna Biasa
 if (registerForm) {
   registerForm.addEventListener("submit", async function (e) {
     e.preventDefault();
@@ -88,12 +115,10 @@ if (registerForm) {
     try {
       setButtonLoading(submitBtn, true, "Mendaftarkan...");
       const client = createSupabaseClient();
-      const { data, error } = await client.auth.signUp({
+      const { error } = await client.auth.signUp({
         email: email,
         password: password,
-        options: {
-          data: { full_name: name }
-        }
+        options: { data: { full_name: name } }
       });
       if (error) throw error;
       registerForm.reset();
@@ -107,7 +132,6 @@ if (registerForm) {
   });
 }
 
-// 2. Form Login (Mendeteksi Admin edufunnelpolimedia@gmail.com vs Pengguna Biasa)
 if (loginForm) {
   loginForm.addEventListener("submit", async function (e) {
     e.preventDefault();
@@ -124,7 +148,6 @@ if (loginForm) {
       });
       if (error) throw error;
 
-      // Cek apakah akun ini adalah Admin dari tabel profiles atau email admin langsung
       let isAdmin = email.toLowerCase() === "edufunnelpolimedia@gmail.com";
       try {
         const { data: profile } = await client
@@ -144,7 +167,6 @@ if (loginForm) {
       } else {
         alert("Selamat datang di EduFunnel Polimedia!");
       }
-
       loginForm.reset();
       showDashboardPage();
     } catch (err) {
@@ -155,7 +177,6 @@ if (loginForm) {
   });
 }
 
-// 3. Tombol Logout (Sudah Diperbaiki & Menghapus Sesi Aktif)
 if (logoutButton) {
   logoutButton.addEventListener("click", async function (e) {
     e.preventDefault();
@@ -167,6 +188,7 @@ if (logoutButton) {
     }
     localStorage.clear();
     sessionStorage.clear();
+    closeMobileSidebar();
     showLoginPage();
   });
 }
@@ -192,7 +214,7 @@ function formatPersen(angka) {
 
 /* ================= AMBIL DATA BERDASARKAN FILTER TAHUN & JALUR ================= */
 function getMetricsByRangeAndChannel(yearKey = currentDateRange, channel = currentChannel) {
-  const datasets = (appData && appData.yearly_datasets) ? appData.yearly_datasets : {};
+  const datasets = appData && appData.yearly_datasets ? appData.yearly_datasets : {};
   const selectedYearObj = datasets[yearKey] || datasets["2025"];
   const rawSources = Array.isArray(selectedYearObj.sources) ? selectedYearObj.sources : [];
 
@@ -206,7 +228,6 @@ function getMetricsByRangeAndChannel(yearKey = currentDateRange, channel = curre
       const tidakLolosCount = Math.max(0, pendaftar - diterima);
       const persenLolos = hitungPersenLolos(pendaftar, diterima);
       const persenTidakLolos = hitungPersenTidakLolos(pendaftar, diterima);
-
       return {
         ...item,
         pengunjung: pendaftar,
@@ -272,7 +293,6 @@ async function fetchEduFunnelData() {
   appData = JSON.parse(JSON.stringify(window.eduFunnelData));
   setupNavigation();
   setupFilters();
-  setupCalculatorForm();
   renderPage(currentPage);
 }
 
@@ -281,6 +301,7 @@ function setupNavigation() {
     item.onclick = function () {
       document.querySelectorAll(".menu-item").forEach(el => el.classList.remove("active"));
       item.classList.add("active");
+      closeMobileSidebar();
       renderPage(item.dataset.page);
     };
   });
@@ -304,207 +325,299 @@ function setupFilters() {
 /* ================= RENDER HALAMAN UTAMA ================= */
 function renderPage(page) {
   currentPage = page;
+
   if (monthlyChart) {
     monthlyChart.destroy();
     monthlyChart = null;
   }
+
+  if (topbarBreadcrumb) {
+    topbarBreadcrumb.textContent = PAGE_TITLES[page] || "Dashboard";
+  }
+
+  // Sembunyikan filter jalur global di halaman Kalkulator agar tidak bentrok dengan input jalur kalkulator
+  if (channelFilterWrap) {
+    channelFilterWrap.style.display = page === "calculator" ? "none" : "flex";
+  }
+
+  // Sinkronkan status aktif sidebar
+  document.querySelectorAll(".menu-item").forEach(el => {
+    el.classList.toggle("active", el.dataset.page === page);
+  });
+
   if (page === "overview") renderOverview();
-  if (page === "channel") renderChannelAnalysis();
+  if (page === "calculator") renderCalculator();
   if (page === "funnel") renderFunnelDepth();
+  if (page === "channel") renderChannelAnalysis();
   if (page === "table") renderDataTable();
+
   setupReportExport();
 }
 
-/* 1. HALAMAN RINGKASAN PELUANG (OVERVIEW) */
+/* ================= 1. HALAMAN DASHBOARD (OVERVIEW) ================= */
 function renderOverview() {
   const metrics = getMetricsByRangeAndChannel(currentDateRange, currentChannel);
   const s = metrics.summary;
   const stages = getSummaryStages(s);
   const bestSource = [...metrics.sources].sort((a, b) => b.conversion_rate - a.conversion_rate)[0];
+  const rasio = s.total_berkuliah > 0 ? Math.round(s.total_pengunjung / s.total_berkuliah) : 0;
 
   app.innerHTML = `
-    <section class="page-title">
-      <p>LAPORAN ANALITIK PELUANG MASUK POLIMEDIA</p>
+    <header class="page-header">
+      <div class="page-kicker">Laporan Analitik Peluang Masuk Polimedia</div>
       <h1>${metrics.yearLabel}</h1>
-      <span>${metrics.catatan}</span>
-    </section>
+      <p class="page-desc">${metrics.catatan}</p>
+    </header>
 
     ${metrics.is_na ? `
       <div class="info-banner">
-        ⚠️ <strong>Catatan Data 2022:</strong> Pada dokumen resmi Polimedia, rincian angka pendaftar tahun 2022 tertulis <b>N/A</b> (belum terpublikasi). Data di bawah menggunakan angka estimasi baseline. Pilih tahun <b>2023, 2024, atau 2025</b> untuk melihat angka resmi PMB.
+        <strong>Catatan Data 2022:</strong> Pada dokumen resmi Polimedia, rincian angka pendaftar tahun 2022 tertulis <b>N/A</b> (belum terpublikasi). Data di bawah menggunakan angka estimasi baseline. Pilih tahun <b>2023, 2024, atau 2025</b> untuk melihat angka resmi PMB.
       </div>
     ` : ""}
 
-    <section class="summary summary-4">
-      <div class="summary-card">
-        <h3>Total Pendaftar</h3>
-        <p>${s.total_pengunjung.toLocaleString("id-ID")} <small style="font-size:0.9rem;color:#94a3b8;">Orang</small></p>
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Total Pendaftar</div>
+        <div class="kpi-value">${s.total_pengunjung.toLocaleString("id-ID")}</div>
+        <div class="kpi-meta">Peserta terdaftar</div>
       </div>
-      <div class="summary-card" style="border-bottom: 3px solid #22c55e;">
-        <h3>Diterima (Lolos)</h3>
-        <p style="color:#4ade80;">${s.total_berkuliah.toLocaleString("id-ID")} <small style="font-size:0.9rem;">(${formatPersen(metrics.conversion_rate)})</small></p>
+      <div class="kpi-card kpi-pass">
+        <div class="kpi-label">Total Diterima (Lolos)</div>
+        <div class="kpi-value text-pass">${s.total_berkuliah.toLocaleString("id-ID")}</div>
+        <div class="kpi-meta">Peluang lolos ${formatPersen(metrics.conversion_rate)}</div>
       </div>
-      <div class="summary-card" style="border-bottom: 3px solid #ef4444;">
-        <h3>Tidak Lolos (Gugur)</h3>
-        <p style="color:#f87171;">${s.total_ditolak.toLocaleString("id-ID")} <small style="font-size:0.9rem;">(${formatPersen(metrics.fail_rate)})</small></p>
+      <div class="kpi-card kpi-fail">
+        <div class="kpi-label">Total Tidak Lolos (Gugur)</div>
+        <div class="kpi-value text-fail">${s.total_ditolak.toLocaleString("id-ID")}</div>
+        <div class="kpi-meta">Risiko gagal ${formatPersen(metrics.fail_rate)}</div>
       </div>
-      <div class="summary-card">
-        <h3>Rasio Keketatan</h3>
-        <p>1 : ${s.total_berkuliah > 0 ? Math.round(s.total_pengunjung / s.total_berkuliah) : 0} <small style="font-size:0.85rem;color:#94a3b8;">Pesaing</small></p>
+      <div class="kpi-card">
+        <div class="kpi-label">Rasio Keketatan</div>
+        <div class="kpi-value">1 : ${rasio}</div>
+        <div class="kpi-meta">Pesaing per 1 kursi</div>
       </div>
     </section>
 
-    <section class="card" style="margin-bottom: 24px;">
-      <h2>Perbandingan Visual Peluang Lolos vs Tidak Lolos (${metrics.yearLabel})</h2>
-      <p style="color:#94a3b8; font-size:0.9rem;">Dari total <b>${s.total_pengunjung.toLocaleString("id-ID")} pendaftar</b>, berikut adalah proporsi peserta yang berhasil diterima dibandingkan yang gugur:</p>
+    <section class="card" style="margin-bottom: 20px;">
+      <h2 class="card-title">Perbandingan Peluang Lolos vs Tidak Lolos</h2>
+      <p class="card-subtitle">Proporsi peserta diterima dibandingkan tidak lolos dari total ${s.total_pengunjung.toLocaleString("id-ID")} pendaftar pada ${metrics.yearLabel}.</p>
       <div class="prob-bar-wrap">
-        <div class="prob-bar-pass" style="width: ${Math.max(metrics.conversion_rate, 8)}%;">
-          LOLOS: ${formatPersen(metrics.conversion_rate)} (${s.total_berkuliah.toLocaleString("id-ID")})
+        <div class="prob-bar-pass" style="width: ${Math.max(metrics.conversion_rate, 10)}%;">
+          Lolos ${formatPersen(metrics.conversion_rate)} (${s.total_berkuliah.toLocaleString("id-ID")})
         </div>
         <div class="prob-bar-fail">
-          TIDAK LOLOS: ${formatPersen(metrics.fail_rate)} (${s.total_ditolak.toLocaleString("id-ID")})
+          Tidak Lolos ${formatPersen(metrics.fail_rate)} (${s.total_ditolak.toLocaleString("id-ID")})
         </div>
       </div>
     </section>
 
-    <section class="dashboard-grid">
+    <section class="two-col-grid">
       <div class="card">
-        <div class="section-header">
-          <div>
-            <h2>Alur Penyaringan Peserta (Funnel Seleksi)</h2>
-            <span>Persentase peserta yang bertahan di setiap tahapan seleksi terhadap total pendaftar awal</span>
-          </div>
-        </div>
+        <h2 class="card-title">Alur Penyaringan Peserta (Funnel Seleksi)</h2>
+        <p class="card-subtitle">Persentase peserta yang bertahan di setiap tahapan terhadap total pendaftar awal.</p>
         <div id="overviewFunnel"></div>
       </div>
 
-      <aside class="card insight-card">
-        <h2>Kesimpulan Cepat</h2>
-        <div style="margin: 12px 0;">
-          <div style="margin-bottom: 10px;">
-            <span class="pill-pass">✓ Peluang Lolos: ${formatPersen(metrics.conversion_rate)}</span>
-          </div>
-          <div>
-            <span class="pill-fail">✕ Risiko Gagal: ${formatPersen(metrics.fail_rate)}</span>
-          </div>
+      <aside class="card">
+        <h2 class="card-title">Kesimpulan &amp; Insight Singkat</h2>
+        <div style="display:flex; flex-direction:column; gap:8px; margin: 12px 0 14px;">
+          <div><span class="pill-pass">Peluang Lolos: ${formatPersen(metrics.conversion_rate)}</span></div>
+          <div><span class="pill-fail">Risiko Tidak Lolos: ${formatPersen(metrics.fail_rate)}</span></div>
         </div>
-        <p>
-          Artinya, dari setiap <strong>100 pendaftar</strong> di Polimedia pada periode ini, rata-rata sekitar
+        <p style="font-size:13.5px; color:var(--text-secondary);">
+          Dari setiap <strong>100 pendaftar</strong> di Polimedia pada periode ini, rata-rata sekitar
           <strong>${Math.round(metrics.conversion_rate)} orang diterima</strong> dan
           <strong>${100 - Math.round(metrics.conversion_rate)} orang tidak lolos</strong>.
         </p>
-        <hr />
-        <p>
-          Jalur yang paling direkomendasikan:
+        <hr class="divider" />
+        <p style="font-size:13.5px; color:var(--text-secondary);">
+          Jalur dengan peluang tertinggi:
           <strong>Jalur ${bestSource ? bestSource.name : "-"}</strong>
-          karena memiliki peluang lolos tertinggi yaitu <strong>${bestSource ? formatPersen(bestSource.conversion_rate) : "0%"}</strong>.
+          (${bestSource ? formatPersen(bestSource.conversion_rate) : "0%"}).
         </p>
         ${getReportExportMarkup()}
       </aside>
     </section>
   `;
+
   renderFunnelBars("overviewFunnel", stages);
 }
 
-/* 2. HALAMAN PERBANDINGAN JALUR MASUK (CHANNEL ANALYSIS) */
+/* ================= 2. HALAMAN KALKULATOR SIMULASI ================= */
+function renderCalculator() {
+  const metricsTahun = getMetricsByRangeAndChannel(currentDateRange, "all");
+  const prodiOptions = (appData.prodi_list || [])
+    .map(p => `<option value="${p.prodi}">${p.prodi} (${p.kategori})</option>`)
+    .join("");
+
+  app.innerHTML = `
+    <header class="page-header">
+      <div class="page-kicker">Simulasi &amp; Integrasi AI Agent n8n</div>
+      <h1>Kalkulator Simulasi Peluang Masuk Polimedia</h1>
+      <p class="page-desc">Hitung estimasi persentase lolos dan tidak lolos berdasarkan kuota program studi, rasio jalur seleksi (${metricsTahun.yearLabel}), dan nilai Anda.</p>
+    </header>
+
+    <div class="stack-gap">
+      <section class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:16px;">
+          <div>
+            <h2 class="card-title">Formulir Data Calon Mahasiswa</h2>
+            <p class="card-subtitle" style="margin-bottom:0;">Acuan data aktif: <strong>${metricsTahun.yearLabel}</strong></p>
+          </div>
+          <span class="badge-neutral">Terhubung ke API &amp; Webhook n8n</span>
+        </div>
+
+        <form id="simulasiForm" class="form-grid">
+          <div class="form-group">
+            <label for="inputNama">Nama Calon Mahasiswa</label>
+            <input type="text" id="inputNama" placeholder="Contoh: Budi Santoso" required />
+          </div>
+
+          <div class="form-group">
+            <label for="inputEmail">Email Aktif</label>
+            <input type="email" id="inputEmail" placeholder="nama@email.com" required />
+          </div>
+
+          <div class="form-group">
+            <label for="inputProdi">Pilih Program Studi (16 Prodi)</label>
+            <select id="inputProdi" required>
+              ${prodiOptions}
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="inputJalur">Jalur Seleksi</label>
+            <select id="inputJalur" required>
+              <option value="SNBP">Jalur SNBP (Prestasi Rapor)</option>
+              <option value="SNBT">Jalur SNBT (Skor UTBK)</option>
+              <option value="Mandiri">Jalur Mandiri Polimedia</option>
+            </select>
+          </div>
+
+          <div class="form-group full-span">
+            <label for="inputNilai">Rata-rata Nilai Rapor (70–100) atau Skor UTBK (300–800)</label>
+            <input type="number" step="0.01" id="inputNilai" placeholder="Masukkan nilai rapor (misal: 86) atau skor UTBK (misal: 580)" required />
+          </div>
+
+          <div class="form-group full-span">
+            <button type="submit" id="btnHitungSimulasi" class="btn-primary">Cek Peluang Saya</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="hasilSimulasi" class="card hidden"></section>
+    </div>
+  `;
+
+  // Pasang event listener tepat setelah elemen formulir selesai dirender
+  setupCalculatorForm();
+}
+
+/* ================= 3. HALAMAN TAHAPAN SELEKSI (FUNNEL DEPTH) ================= */
+function renderFunnelDepth() {
+  const metrics = getMetricsByRangeAndChannel(currentDateRange, currentChannel);
+  const stages = getSummaryStages(metrics.summary);
+
+  app.innerHTML = `
+    <header class="page-header">
+      <div class="page-kicker">Detail Penyaringan Peserta</div>
+      <h1>Tahapan Seleksi &amp; Eliminasi (${metrics.yearLabel})</h1>
+      <p class="page-desc">Rincian peserta yang bertahan dan tereliminasi secara kumulatif pada lima tahapan seleksi Polimedia.</p>
+    </header>
+
+    <section class="two-col-grid">
+      <div class="card">
+        <h2 class="card-title">Detail Konversi Tahap demi Tahap</h2>
+        <p class="card-subtitle">Persentase dihitung terhadap total pendaftar awal.</p>
+        <div id="depthFunnel"></div>
+      </div>
+
+      <aside class="card">
+        <h2 class="card-title">Ringkasan Akhir Seleksi</h2>
+        <p class="card-subtitle">Dari total <strong>${metrics.summary.total_pengunjung.toLocaleString("id-ID")} pendaftar</strong>:</p>
+        <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:16px;">
+          <div class="pill-pass" style="padding:8px 12px;">
+            Lolos Diterima: ${metrics.summary.total_berkuliah.toLocaleString("id-ID")} orang (${formatPersen(metrics.conversion_rate)})
+          </div>
+          <div class="pill-fail" style="padding:8px 12px;">
+            Gugur / Tidak Lolos: ${metrics.summary.total_ditolak.toLocaleString("id-ID")} orang (${formatPersen(metrics.fail_rate)})
+          </div>
+        </div>
+        <hr class="divider" />
+        <h3 style="font-size:14px; font-weight:600; margin-bottom:4px;">Unduh Laporan Analitik</h3>
+        <p style="font-size:12.5px; color:var(--text-muted);">Simpan rekapitulasi periode ini ke format PDF, Excel/CSV, atau JSON.</p>
+        ${getReportExportMarkup()}
+      </aside>
+    </section>
+  `;
+
+  renderFunnelBars("depthFunnel", stages);
+}
+
+/* ================= 4. HALAMAN PERBANDINGAN JALUR (CHANNEL ANALYSIS) ================= */
 function renderChannelAnalysis() {
   const metrics = getMetricsByRangeAndChannel(currentDateRange, currentChannel);
 
   const channelCards = metrics.sources.map(function (source) {
+    const rasio = source.berkuliah > 0 ? Math.round(source.pengunjung / source.berkuliah) : 0;
     return `
-      <div class="channel-card">
-        <div class="channel-top">
-          <h2>Jalur ${source.name}</h2>
-          <span class="badge stable">${source.status}</span>
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+          <h2 class="card-title" style="margin:0;">Jalur ${source.name}</h2>
+          <span class="badge-neutral">${source.status || "Aktif"}</span>
         </div>
-        <p class="label">Total Pendaftar</p>
-        <h3>${source.pengunjung.toLocaleString("id-ID")} Orang</h3>
 
-        <div class="prob-bar-wrap" style="height:20px; font-size:0.7rem;">
-          <div class="prob-bar-pass" style="width:${Math.max(source.conversion_rate, 12)}%">${formatPersen(source.conversion_rate)}</div>
+        <div class="kpi-label" style="margin-bottom:2px;">Total Pendaftar</div>
+        <div class="kpi-value" style="font-size:20px; margin-bottom:12px;">${source.pengunjung.toLocaleString("id-ID")} <span style="font-size:12px; font-weight:500; color:var(--text-muted);">Orang</span></div>
+
+        <div class="prob-bar-wrap" style="height:22px; font-size:11px; margin-bottom:14px;">
+          <div class="prob-bar-pass" style="width:${Math.max(source.conversion_rate, 14)}%">${formatPersen(source.conversion_rate)}</div>
           <div class="prob-bar-fail">${formatPersen(source.drop_off)}</div>
         </div>
 
-        <div class="channel-stats" style="grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px;">
-          <div style="background:rgba(34,197,94,0.1); padding:8px; border-radius:8px;">
-            <span style="color:#4ade80;">✓ Diterima (Lolos)</span>
-            <strong style="color:#4ade80; display:block; font-size:1.05rem;">
-              ${source.berkuliah.toLocaleString("id-ID")} (${formatPersen(source.conversion_rate)})
-            </strong>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; font-size:12.5px;">
+          <div style="background:var(--pass-bg); padding:8px 10px; border-radius:6px;">
+            <span style="color:var(--pass); display:block;">Diterima (Lolos)</span>
+            <strong style="color:var(--pass); font-size:14px;">${source.berkuliah.toLocaleString("id-ID")} (${formatPersen(source.conversion_rate)})</strong>
           </div>
-          <div style="background:rgba(239,68,68,0.1); padding:8px; border-radius:8px;">
-            <span style="color:#f87171;">✕ Tidak Lolos</span>
-            <strong style="color:#f87171; display:block; font-size:1.05rem;">
-              ${source.ditolak.toLocaleString("id-ID")} (${formatPersen(source.drop_off)})
-            </strong>
+          <div style="background:var(--fail-bg); padding:8px 10px; border-radius:6px;">
+            <span style="color:var(--fail); display:block;">Tidak Lolos</span>
+            <strong style="color:var(--fail); font-size:14px;">${source.ditolak.toLocaleString("id-ID")} (${formatPersen(source.drop_off)})</strong>
           </div>
+        </div>
+
+        <div style="margin-top:12px; font-size:12.5px; color:var(--text-secondary); display:flex; justify-content:space-between;">
+          <span>Rasio Persaingan</span>
+          <strong>1 : ${rasio}</strong>
         </div>
       </div>
     `;
   }).join("");
 
   app.innerHTML = `
-    <section class="page-title">
-      <p>PERBANDINGAN JALUR MASUK POLIMEDIA</p>
-      <h1>Peluang Lolos vs Tidak Lolos per Jalur (${metrics.yearLabel})</h1>
-      <span>Bandingkan langsung persentase kelulusan antara jalur SNBP, SNBT, dan Mandiri.</span>
-    </section>
+    <header class="page-header">
+      <div class="page-kicker">Perbandingan Jalur Masuk Polimedia</div>
+      <h1>Analisis Jalur SNBP, SNBT &amp; Mandiri (${metrics.yearLabel})</h1>
+      <p class="page-desc">Perbandingan langsung jumlah pendaftar, kelulusan, rasio persaingan, dan tren lintas tahun.</p>
+    </header>
 
     <section class="channel-grid">
       ${channelCards}
     </section>
 
     <section class="card">
-      <h2>Grafik Tren Pendaftar & Mahasiswa Diterima (2022 – Prediksi 2026)</h2>
-      <p class="label">Perbandingan lonjakan pendaftar tiap jalur dari tahun 2022, 2023, 2024, 2025, hingga Prediksi 2026.</p>
-      <canvas id="monthlyChart" style="max-height: 380px;"></canvas>
+      <h2 class="card-title">Grafik Tren Pendaftar &amp; Mahasiswa Diterima (2022 – Prediksi 2026)</h2>
+      <p class="card-subtitle">Perbandingan volume pendaftar tiap jalur dan total kelulusan lintas tahun.</p>
+      <div style="position:relative; height:360px;">
+        <canvas id="monthlyChart"></canvas>
+      </div>
     </section>
   `;
+
   renderMultiYearChart();
 }
 
-/* 3. HALAMAN TAHAPAN SELEKSI (FUNNEL DEPTH) */
-function renderFunnelDepth() {
-  const metrics = getMetricsByRangeAndChannel(currentDateRange, currentChannel);
-  const stages = getSummaryStages(metrics.summary);
-
-  app.innerHTML = `
-    <section class="page-title">
-      <p>DETAIL PENYARINGAN PESERTA</p>
-      <h1>Tahapan Seleksi & Gugur (${metrics.yearLabel})</h1>
-      <span>Melihat berapa banyak peserta yang bertahan (Lolos) dan tereliminasi (Tidak Lolos) di tiap tahapan.</span>
-    </section>
-
-    <section class="dashboard-grid">
-      <div class="card">
-        <h2>Detail Konversi Tahap demi Tahap</h2>
-        <div id="depthFunnel"></div>
-      </div>
-      <aside>
-        <div class="card friction-card">
-          <h2>Ringkasan Akhir Seleksi</h2>
-          <p style="margin-bottom: 12px;">
-            Dari <strong>${metrics.summary.total_pengunjung.toLocaleString("id-ID")} pendaftar</strong>:
-          </p>
-          <p class="pill-pass" style="margin-bottom: 8px; display:block;">
-            ✓ Lolos Diterima: ${metrics.summary.total_berkuliah.toLocaleString("id-ID")} orang (${formatPersen(metrics.conversion_rate)})
-          </p>
-          <p class="pill-fail" style="display:block;">
-            ✕ Gugur / Tidak Lolos: ${metrics.summary.total_ditolak.toLocaleString("id-ID")} orang (${formatPersen(metrics.fail_rate)})
-          </p>
-        </div>
-        <div class="card">
-          <h3>Unduh Data Analitik</h3>
-          <p>Simpan hasil perhitungan peluang periode ini ke PDF, Excel/CSV, atau JSON.</p>
-          ${getReportExportMarkup()}
-        </div>
-      </aside>
-    </section>
-  `;
-  renderFunnelBars("depthFunnel", stages);
-}
-
-/* 4. HALAMAN TABEL DATA LENGKAP (MULTI-TAHUN, JALUR & 16 PRODI) */
+/* ================= 5. HALAMAN TABEL DATA LENGKAP ================= */
 function renderDataTable() {
   const metrics = getMetricsByRangeAndChannel(currentDateRange, currentChannel);
   const s = metrics.summary;
@@ -514,8 +627,8 @@ function renderDataTable() {
       <tr>
         <td><strong>Jalur ${src.name}</strong></td>
         <td>${src.pengunjung.toLocaleString("id-ID")}</td>
-        <td style="color:#4ade80; font-weight:600;">${src.berkuliah.toLocaleString("id-ID")}</td>
-        <td style="color:#f87171; font-weight:600;">${src.ditolak.toLocaleString("id-ID")}</td>
+        <td style="color:var(--pass); font-weight:600;">${src.berkuliah.toLocaleString("id-ID")}</td>
+        <td style="color:var(--fail); font-weight:600;">${src.ditolak.toLocaleString("id-ID")}</td>
         <td><span class="pill-pass">${formatPersen(src.conversion_rate)}</span></td>
         <td><span class="pill-fail">${formatPersen(src.drop_off)}</span></td>
         <td>1 : ${src.berkuliah > 0 ? Math.round(src.pengunjung / src.berkuliah) : 0}</td>
@@ -526,13 +639,13 @@ function renderDataTable() {
   const yearOrder = ["2022", "2023", "2024", "2025", "all_years", "prediksi_2026"];
   const rowsTahun = yearOrder.map(function (yKey) {
     const m = getMetricsByRangeAndChannel(yKey, currentChannel);
-    const activeStyle = yKey === currentDateRange ? "background: rgba(56, 189, 248, 0.12);" : "";
+    const activeClass = yKey === currentDateRange ? "active-year-row" : "";
     return `
-      <tr style="${activeStyle}">
+      <tr class="${activeClass}">
         <td><strong>${m.yearLabel}</strong></td>
         <td>${m.summary.total_pengunjung.toLocaleString("id-ID")}</td>
-        <td style="color:#4ade80; font-weight:600;">${m.summary.total_berkuliah.toLocaleString("id-ID")}</td>
-        <td style="color:#f87171;">${m.summary.total_ditolak.toLocaleString("id-ID")}</td>
+        <td style="color:var(--pass); font-weight:600;">${m.summary.total_berkuliah.toLocaleString("id-ID")}</td>
+        <td style="color:var(--fail);">${m.summary.total_ditolak.toLocaleString("id-ID")}</td>
         <td><span class="pill-pass">${formatPersen(m.conversion_rate)}</span></td>
         <td><span class="pill-fail">${formatPersen(m.fail_rate)}</span></td>
       </tr>
@@ -547,14 +660,13 @@ function renderDataTable() {
     const ditolak = Math.max(0, peminat - diterima);
     const persenLolos = hitungPersenLolos(peminat, diterima);
     const persenGagal = hitungPersenTidakLolos(peminat, diterima);
-
     return `
-      <tr>
+      <tr class="prodi-row">
         <td>${p.kategori}</td>
         <td><strong>${p.prodi}</strong></td>
         <td>${peminat.toLocaleString("id-ID")}</td>
-        <td style="color:#4ade80;">${diterima.toLocaleString("id-ID")}</td>
-        <td style="color:#f87171;">${ditolak.toLocaleString("id-ID")}</td>
+        <td style="color:var(--pass); font-weight:600;">${diterima.toLocaleString("id-ID")}</td>
+        <td style="color:var(--fail);">${ditolak.toLocaleString("id-ID")}</td>
         <td><span class="pill-pass">${formatPersen(persenLolos)}</span></td>
         <td><span class="pill-fail">${formatPersen(persenGagal)}</span></td>
         <td>Min. Rapor ${p.min_rapor} / UTBK ${p.min_utbk}</td>
@@ -563,81 +675,106 @@ function renderDataTable() {
   }).join("");
 
   app.innerHTML = `
-    <section class="page-title">
-      <p>TABEL REKAPITULASI LENGKAP & AKURAT</p>
-      <h1>Data Pendaftar, Persentase Lolos & Tidak Lolos (${metrics.yearLabel})</h1>
-      <span>Tabel perbandingan terperinci per jalur, lintas tahun (2022–2026), dan 16 Program Studi Polimedia.</span>
-    </section>
+    <header class="page-header">
+      <div class="page-kicker">Tabel Rekapitulasi Lengkap</div>
+      <h1>Data Tahun, Jalur &amp; 16 Program Studi (${metrics.yearLabel})</h1>
+      <p class="page-desc">Rekapitulasi terperinci per jalur seleksi, perbandingan lintas tahun (2022–2026), dan estimasi 16 program studi Polimedia.</p>
+    </header>
 
-    <section class="card" style="margin-bottom: 24px;">
-      <h2 style="margin-bottom: 12px;">Tabel 1. Rincian Peluang Lolos vs Tidak Lolos per Jalur (${metrics.yearLabel})</h2>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Jalur Seleksi</th>
-            <th>Total Pendaftar</th>
-            <th>Diterima (Lolos)</th>
-            <th>Ditolak (Tidak Lolos)</th>
-            <th>% Peluang Lolos</th>
-            <th>% Risiko Tidak Lolos</th>
-            <th>Rasio Persaingan</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsJalur}
-          <tr class="total-row">
-            <td>TOTAL KESELURUHAN</td>
-            <td>${s.total_pengunjung.toLocaleString("id-ID")}</td>
-            <td>${s.total_berkuliah.toLocaleString("id-ID")}</td>
-            <td>${s.total_ditolak.toLocaleString("id-ID")}</td>
-            <td>${formatPersen(metrics.conversion_rate)}</td>
-            <td>${formatPersen(metrics.fail_rate)}</td>
-            <td>1 : ${s.total_berkuliah > 0 ? Math.round(s.total_pengunjung / s.total_berkuliah) : 0}</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
+    <div class="stack-gap">
+      <section class="card">
+        <h2 class="card-title" style="margin-bottom:12px;">Tabel 1 — Rekapitulasi per Jalur Seleksi (${metrics.yearLabel})</h2>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Jalur Seleksi</th>
+                <th>Total Pendaftar</th>
+                <th>Diterima (Lolos)</th>
+                <th>Tidak Lolos</th>
+                <th>% Peluang Lolos</th>
+                <th>% Risiko Tidak Lolos</th>
+                <th>Rasio Persaingan</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsJalur}
+              <tr class="total-row">
+                <td>TOTAL KESELURUHAN</td>
+                <td>${s.total_pengunjung.toLocaleString("id-ID")}</td>
+                <td>${s.total_berkuliah.toLocaleString("id-ID")}</td>
+                <td>${s.total_ditolak.toLocaleString("id-ID")}</td>
+                <td>${formatPersen(metrics.conversion_rate)}</td>
+                <td>${formatPersen(metrics.fail_rate)}</td>
+                <td>1 : ${s.total_berkuliah > 0 ? Math.round(s.total_pengunjung / s.total_berkuliah) : 0}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-    <section class="card" style="margin-bottom: 24px;">
-      <h2 style="margin-bottom: 12px;">Tabel 2. Perbandingan Lintas Tahun (2022, 2023, 2024, 2025, Keseluruhan & Prediksi 2026)</h2>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Periode Tahun</th>
-            <th>Total Pendaftar</th>
-            <th>Total Diterima</th>
-            <th>Total Tidak Lolos</th>
-            <th>% Peluang Lolos</th>
-            <th>% Tidak Lolos</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsTahun}
-        </tbody>
-      </table>
-    </section>
+      <section class="card">
+        <h2 class="card-title" style="margin-bottom:12px;">Tabel 2 — Perbandingan Lintas Tahun (2022–2026)</h2>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Periode Tahun</th>
+                <th>Total Pendaftar</th>
+                <th>Total Diterima</th>
+                <th>Total Tidak Lolos</th>
+                <th>% Peluang Lolos</th>
+                <th>% Tidak Lolos</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsTahun}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-    <section class="card">
-      <h2 style="margin-bottom: 12px;">Tabel 3. Estimasi Peluang Lolos & Tidak Lolos 16 Program Studi Polimedia</h2>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Jurusan</th>
-            <th>Program Studi</th>
-            <th>Est. Peminat</th>
-            <th>Kuota Diterima</th>
-            <th>Tidak Lolos</th>
-            <th>% Lolos</th>
-            <th>% Tidak Lolos</th>
-            <th>Rekomendasi Nilai Aman</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsProdi}
-        </tbody>
-      </table>
-    </section>
+      <section class="card">
+        <div class="table-toolbar">
+          <div>
+            <h2 class="card-title">Tabel 3 — Estimasi Peluang 16 Program Studi Polimedia</h2>
+            <p class="card-subtitle" style="margin-bottom:0;">Menampilkan seluruh 16 program studi beserta rekomendasi nilai aman.</p>
+          </div>
+          <input type="text" id="prodiSearchInput" class="table-search" placeholder="Cari jurusan atau prodi..." />
+        </div>
+        <div class="table-responsive">
+          <table class="data-table" id="prodiTable">
+            <thead>
+              <tr>
+                <th>Jurusan</th>
+                <th>Program Studi</th>
+                <th>Estimasi Peminat</th>
+                <th>Kuota Diterima</th>
+                <th>Tidak Lolos</th>
+                <th>% Lolos</th>
+                <th>% Tidak Lolos</th>
+                <th>Rekomendasi Nilai Aman</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsProdi}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
   `;
+
+  // Fitur pencarian Tabel 3 tanpa mengubah data sumber
+  const searchInput = document.getElementById("prodiSearchInput");
+  if (searchInput) {
+    searchInput.addEventListener("input", function () {
+      const keyword = searchInput.value.toLowerCase().trim();
+      document.querySelectorAll("#prodiTable tbody tr.prodi-row").forEach(function (row) {
+        row.style.display = row.textContent.toLowerCase().includes(keyword) ? "" : "none";
+      });
+    });
+  }
 }
 
 /* ================= FUNNEL BAR & GRAFIK MULTI-TAHUN ================= */
@@ -651,19 +788,19 @@ function renderFunnelBars(containerId, stages) {
     const gugurDariAwal = Math.max(0, totalAwal - stage.count);
     const persenGugur = totalAwal === 0 ? 0 : Number((100 - persenTerhadapAwal).toFixed(2));
 
-    let keteranganTahap = `<div class="drop" style="color:#4ade80;">Basis Pendaftar Awal: 100% (${stage.count.toLocaleString("id-ID")} peserta)</div>`;
+    let keteranganTahap = `<div class="stage-meta"><span style="color:var(--text-muted);">Basis Pendaftar Awal: 100% (${stage.count.toLocaleString("id-ID")} peserta)</span></div>`;
     if (index > 0) {
       keteranganTahap = `
-        <div class="drop" style="display:flex; justify-content:space-between; font-size:0.82rem; margin-top:4px;">
-          <span style="color:#4ade80;">✓ Bertahan: <b>${persenTerhadapAwal}%</b> (${stage.count.toLocaleString("id-ID")} org)</span>
-          <span style="color:#f87171;">✕ Tereliminasi Kumulatif: <b>${persenGugur}%</b> (${gugurDariAwal.toLocaleString("id-ID")} org)</span>
+        <div class="stage-meta">
+          <span style="color:var(--pass);">Bertahan: <b>${persenTerhadapAwal}%</b> (${stage.count.toLocaleString("id-ID")} org)</span>
+          <span style="color:var(--fail);">Tereliminasi Kumulatif: <b>${persenGugur}%</b> (${gugurDariAwal.toLocaleString("id-ID")} org)</span>
         </div>
       `;
     }
 
     return `
-      <div class="funnel-stage" style="margin-bottom: 16px;">
-        <div class="stage-label">
+      <div class="funnel-stage">
+        <div class="stage-header">
           <strong>${stage.label}</strong>
           <span><b>${stage.count.toLocaleString("id-ID")}</b> Peserta (${persenTerhadapAwal}%)</span>
         </div>
@@ -679,13 +816,11 @@ function renderFunnelBars(containerId, stages) {
 function renderMultiYearChart() {
   const canvas = document.getElementById("monthlyChart");
   if (!canvas || typeof Chart === "undefined") return;
-
   const chartRows = appData.multi_year_chart || [];
   const labels = chartRows.map(r => r.tahun);
-
   const ctx = canvas.getContext("2d");
-  if (monthlyChart) monthlyChart.destroy();
 
+  if (monthlyChart) monthlyChart.destroy();
   monthlyChart = new Chart(ctx, {
     type: "bar",
     data: {
@@ -694,43 +829,54 @@ function renderMultiYearChart() {
         {
           label: "Pendaftar SNBP",
           data: chartRows.map(r => r.snbp_p),
-          backgroundColor: "rgba(56, 189, 248, 0.85)",
-          borderRadius: 6
+          backgroundColor: "#2563eb",
+          borderRadius: 4
         },
         {
           label: "Pendaftar SNBT",
           data: chartRows.map(r => r.snbt_p),
-          backgroundColor: "rgba(99, 102, 241, 0.85)",
-          borderRadius: 6
+          backgroundColor: "#4f46e5",
+          borderRadius: 4
         },
         {
           label: "Pendaftar Mandiri",
           data: chartRows.map(r => r.mandiri_p),
-          backgroundColor: "rgba(245, 158, 11, 0.85)",
-          borderRadius: 6
+          backgroundColor: "#d97706",
+          borderRadius: 4
         },
         {
           label: "Total Diterima (Lulus)",
           data: chartRows.map(r => r.snbp_d + r.snbt_d + r.mandiri_d),
-          backgroundColor: "rgba(34, 197, 94, 0.9)",
-          borderRadius: 6
+          backgroundColor: "#16a34a",
+          borderRadius: 4
         }
       ]
     },
     options: {
       responsive: true,
+      maintainAspectRatio: false,
       plugins: {
-        legend: { labels: { color: "#cbd5e1" } }
+        legend: {
+          position: "top",
+          labels: { color: "#334155", font: { family: "Inter", size: 12 } }
+        }
       },
       scales: {
-        x: { ticks: { color: "#cbd5e1" }, grid: { color: "rgba(255,255,255,0.06)" } },
-        y: { beginAtZero: true, ticks: { color: "#cbd5e1" }, grid: { color: "rgba(255,255,255,0.06)" } }
+        x: {
+          ticks: { color: "#475569" },
+          grid: { display: false }
+        },
+        y: {
+          beginAtZero: true,
+          ticks: { color: "#475569" },
+          grid: { color: "#e2e8f0" }
+        }
       }
     }
   });
 }
 
-/* ================= LOGIKA KALKULATOR PELUANG LOLOS & TIDAK LOLOS AKURAT ================= */
+/* ================= LOGIKA KALKULATOR PELUANG (RUMUS ASLI DIPERTAHANKAN) ================= */
 function setupCalculatorForm() {
   const form = document.getElementById("simulasiForm");
   if (!form) return;
@@ -743,6 +889,7 @@ function setupCalculatorForm() {
     const jalur = document.getElementById("inputJalur").value;
     const nilaiInput = parseFloat(document.getElementById("inputNilai").value);
     const boxHasil = document.getElementById("hasilSimulasi");
+    const submitBtn = document.getElementById("btnHitungSimulasi");
 
     const metricsTahun = getMetricsByRangeAndChannel(currentDateRange, "all");
     const dataJalur = metricsTahun.sources.find(s => s.name === jalur) || metricsTahun.sources[0];
@@ -769,19 +916,19 @@ function setupCalculatorForm() {
 
     let modifierNilai = Math.pow(rasioNilai, 2.2);
     let peluangLolos = baseRateJalur * prodiObj.faktor_prodi * modifierNilai;
-
     if (rasioNilai >= 1.0) {
       peluangLolos = Math.min(92.5, peluangLolos + 28);
     } else if (rasioNilai >= 0.92) {
       peluangLolos = Math.min(75.0, peluangLolos + 12);
     }
-
     peluangLolos = Number(Math.max(3.5, Math.min(94.0, peluangLolos)).toFixed(2));
     const peluangTidakLolos = Number((100 - peluangLolos).toFixed(2));
 
-    let statusWebhook = "Dihitung dengan Mesin Analitik Polimedia (Aktifkan Docker di port 4000 untuk memicu Webhook n8n)";
+    let statusWebhook = "Dihitung dengan Mesin Analitik Polimedia";
+    let aiAnalysisText = null;
+
     try {
-      // Kembali menggunakan API Vercel resmi agar tidak diblokir oleh keamanan browser (CORS)
+      setButtonLoading(submitBtn, true, "Menganalisis & Menghubungi AI...");
       const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
       const apiUrl = isLocal ? "http://localhost:4000/api/hitung-peluang" : "/api/hitung-peluang";
 
@@ -789,45 +936,71 @@ function setupCalculatorForm() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          nama, email, prodi: prodiName, jalur, nilai: nilaiInput,
+          nama,
+          email,
+          prodi: prodiName,
+          jalur,
+          nilai: nilaiInput,
           tahun_acuan: metricsTahun.yearLabel,
           persentase_lolos: `${peluangLolos}%`,
           persentase_tidak_lolos: `${peluangTidakLolos}%`
         })
       });
+
       if (resp.ok) {
-        statusWebhook = "✓ Data berhasil diproses Server & dikirim ke Webhook n8n!";
+        const resData = await resp.json();
+        statusWebhook = resData.n8n_sent
+          ? "Data berhasil diproses Server & dikirim ke Webhook n8n."
+          : "Data diproses Server (Webhook n8n belum merespons).";
+        if (resData.ai_analysis) {
+          aiAnalysisText = resData.ai_analysis;
+        }
+      } else {
+        statusWebhook = "Peringatan: Server gagal meneruskan data ke n8n.";
       }
-    } catch (_) {
-      // Abaikan error agar web tetap berjalan lancar
+    } catch (err) {
+      statusWebhook = "Gagal menghubungi server API (hasil simulasi lokal tetap ditampilkan).";
+    } finally {
+      setButtonLoading(submitBtn, false);
     }
 
-    boxHasil.style.display = "block";
+    boxHasil.classList.remove("hidden");
     boxHasil.innerHTML = `
-      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
-        <strong>Hasil Analisis Peluang: ${nama} (${prodiName} - Jalur ${jalur})</strong>
-        <span style="color:#38bdf8; font-size:0.82rem;">Acuan Data: ${metricsTahun.yearLabel}</span>
-      </div>
-
-      <div style="font-size:0.86rem; color:#cbd5e1; margin-bottom:10px;">
-        • <b>Rasio Dasar Jalur ${jalur}:</b> ${dataJalur.berkuliah.toLocaleString("id-ID")} diterima dari ${dataJalur.pengunjung.toLocaleString("id-ID")} pendaftar (Peluang dasar jalur: <b>${formatPersen(baseRateJalur)}</b>)<br/>
-        • <b>Evaluasi Skor Anda:</b> ${kategoriNilai} — Tingkat Persaingan Prodi: <b>${prodiObj.keketatan}</b>
-      </div>
-
-      <div class="prob-bar-wrap">
-        <div class="prob-bar-pass" style="width: ${Math.max(peluangLolos, 12)}%;">
-          PELUANG LOLOS: ${formatPersen(peluangLolos)}
+      <div class="result-panel">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+          <h2 class="card-title" style="margin:0;">Hasil Analisis Peluang: ${nama}</h2>
+          <span class="badge-neutral">Acuan: ${metricsTahun.yearLabel}</span>
         </div>
-        <div class="prob-bar-fail">
-          RISIKO TIDAK LOLOS: ${formatPersen(peluangTidakLolos)}
-        </div>
-      </div>
 
-      <div style="display:flex; gap:14px; flex-wrap:wrap; margin-top:10px;">
-        <span class="pill-pass">✓ Potensi Diterima (Lolos): ${formatPersen(peluangLolos)}</span>
-        <span class="pill-fail">✕ Potensi Gugur (Tidak Lolos): ${formatPersen(peluangTidakLolos)}</span>
+        <div style="font-size:13.5px; color:var(--text-secondary); margin-bottom:14px; display:flex; flex-direction:column; gap:4px;">
+          <div><strong>Program Studi &amp; Jalur:</strong> ${prodiName} — Jalur ${jalur}</div>
+          <div><strong>Rasio Dasar Jalur ${jalur}:</strong> ${dataJalur.berkuliah.toLocaleString("id-ID")} diterima dari ${dataJalur.pengunjung.toLocaleString("id-ID")} pendaftar (Peluang dasar: <strong>${formatPersen(baseRateJalur)}</strong>)</div>
+          <div><strong>Evaluasi Nilai:</strong> ${kategoriNilai} — Tingkat Persaingan: <strong>${prodiObj.keketatan}</strong></div>
+        </div>
+
+        <div class="prob-bar-wrap" style="margin-bottom:12px;">
+          <div class="prob-bar-pass" style="width: ${Math.max(peluangLolos, 14)}%;">
+            Peluang Lolos: ${formatPersen(peluangLolos)}
+          </div>
+          <div class="prob-bar-fail">
+            Risiko Tidak Lolos: ${formatPersen(peluangTidakLolos)}
+          </div>
+        </div>
+
+        <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
+          <span class="pill-pass">Potensi Diterima (Lolos): ${formatPersen(peluangLolos)}</span>
+          <span class="pill-fail">Potensi Gugur (Tidak Lolos): ${formatPersen(peluangTidakLolos)}</span>
+        </div>
+
+        ${aiAnalysisText ? `
+          <div class="ai-analysis-box">
+            <strong class="ai-title">Rekomendasi Konselor AI Polimedia (Gemini via n8n)</strong>
+            <div>${aiAnalysisText}</div>
+          </div>
+        ` : ""}
+
+        <p style="margin-top:12px; font-size:12px; color:var(--text-muted);">Status Integrasi: ${statusWebhook}</p>
       </div>
-      <small style="display:block; margin-top:10px; color:#94a3b8;">${statusWebhook}</small>
     `;
   };
 }
@@ -835,8 +1008,8 @@ function setupCalculatorForm() {
 /* ================= EXPORT LAPORAN ================= */
 function getReportExportMarkup() {
   return `
-    <div class="report-export" style="margin-top:14px;">
-      <button class="auth-button report-btn" type="button" data-report-toggle>
+    <div class="report-export">
+      <button class="btn-secondary" type="button" data-report-toggle>
         Unduh Laporan Lengkap
       </button>
       <div class="export-menu" hidden>
@@ -855,11 +1028,13 @@ function setupReportExport() {
       menu.hidden = !menu.hidden;
     };
   });
+
   document.querySelectorAll("[data-export-type]").forEach(function (btn) {
     btn.onclick = function () {
       const type = btn.dataset.exportType;
       btn.closest(".export-menu").hidden = true;
       const m = getMetricsByRangeAndChannel(currentDateRange, currentChannel);
+
       if (type === "json") {
         const blob = new Blob([JSON.stringify(m, null, 2)], { type: "application/json" });
         const link = document.createElement("a");
