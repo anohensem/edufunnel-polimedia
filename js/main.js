@@ -27,13 +27,34 @@ const sidebarOverlay = document.getElementById("sidebarOverlay");
 const openSidebarBtn = document.getElementById("openSidebarBtn");
 const closeSidebarBtn = document.getElementById("closeSidebarBtn");
 
+const floatingAiBtn = document.getElementById("floatingAiBtn");
+
 const PAGE_TITLES = {
   overview: "Dashboard Ringkasan",
   calculator: "Kalkulator Simulasi Peluang",
+  chatbot: "EduFunnel AI Assistant",
   funnel: "Tahapan Seleksi",
   channel: "Perbandingan Jalur",
   table: "Tabel Tahun & 16 Prodi"
 };
+
+if (floatingAiBtn) {
+  floatingAiBtn.addEventListener("click", function () {
+    closeMobileSidebar();
+    renderPage("chatbot");
+  });
+
+if (floatingAiBtn) {
+    floatingAiBtn.classList.toggle("hidden", page === "chatbot");
+  }
+
+  if (page === "overview") renderOverview();
+  if (page === "calculator") renderCalculator();
+  if (page === "chatbot") renderChatbot();
+  if (page === "funnel") renderFunnelDepth();
+  if (page === "channel") renderChannelAnalysis();
+  if (page === "table") renderDataTable();
+}
 
 /* ================= MOBILE SIDEBAR DRAWER ================= */
 function closeMobileSidebar() {
@@ -1072,6 +1093,378 @@ function setupReportExport() {
       }
     };
   });
+}
+
+/* ================= HALAMAN CHATBOT AI ASSISTANT ================= */
+const CHAT_STORAGE_KEY = "edufunnel_chat_messages_v1";
+const CHAT_SESSION_KEY = "edufunnel_chat_session_v1";
+let chatConnectionState = "idle"; // "idle" | "connected" | "error"
+let isChatSending = false;
+
+const CHAT_SUGGESTIONS = [
+  "Berapa peluang masuk Polimedia?",
+  "Jelaskan perbedaan SNBP dan SNBT.",
+  "Bagaimana cara membaca rasio keketatan?",
+  "Program studi apa saja yang tersedia?",
+  "Bagaimana cara menggunakan kalkulator simulasi?"
+];
+
+function getChatSessionId() {
+  let sid = sessionStorage.getItem(CHAT_SESSION_KEY);
+  if (!sid) {
+    sid = "edufunnel-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+    sessionStorage.setItem(CHAT_SESSION_KEY, sid);
+  }
+  return sid;
+}
+
+function getChatMessages() {
+  try {
+    const raw = sessionStorage.getItem(CHAT_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveChatMessages(messages) {
+  sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages));
+}
+
+function resetChatSession() {
+  sessionStorage.removeItem(CHAT_STORAGE_KEY);
+  sessionStorage.removeItem(CHAT_SESSION_KEY);
+  getChatSessionId();
+  renderChatbot();
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatAiReply(text) {
+  let safe = escapeHtml(text);
+  safe = safe.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  safe = safe.replace(/\n/g, "<br>");
+  return safe;
+}
+
+function getCurrentTimeLabel() {
+  const now = new Date();
+  return now.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+}
+
+function buildEduFunnelContext() {
+  const m = getMetricsByRangeAndChannel(currentDateRange, currentChannel);
+  return {
+    application: "EduFunnel Polimedia",
+    current_page: "chatbot",
+    selected_year: currentDateRange,
+    selected_year_label: m.yearLabel,
+    selected_channel: currentChannel,
+    summary_data: {
+      total_pendaftar: m.summary.total_pengunjung,
+      total_diterima: m.summary.total_berkuliah,
+      total_tidak_lolos: m.summary.total_ditolak,
+      peluang_lolos_persen: m.conversion_rate,
+      risiko_gagal_persen: m.fail_rate,
+      jalur_stats: m.sources.map(s => ({
+        jalur: s.name,
+        pendaftar: s.pengunjung,
+        diterima: s.berkuliah,
+        peluang_lolos_persen: s.conversion_rate
+      }))
+    }
+  };
+}
+
+function getStatusBadgeMarkup() {
+  if (chatConnectionState === "connected") {
+    return `<span class="chat-status-badge connected"><span class="status-dot"></span>Terhubung ke AI n8n</span>`;
+  }
+  if (chatConnectionState === "error") {
+    return `<span class="chat-status-badge error"><span class="status-dot"></span>Koneksi Terputus</span>`;
+  }
+  return `<span class="chat-status-badge"><span class="status-dot"></span>Belum Diuji</span>`;
+}
+
+function renderChatbot() {
+  const messages = getChatMessages();
+
+  app.innerHTML = `
+    <section class="chat-shell">
+      <header class="chat-header">
+        <div class="chat-header-info">
+          <div class="chat-avatar-lg">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="8" width="18" height="12" rx="3"/>
+              <path d="M12 8V4"/><circle cx="12" cy="3" r="1"/>
+              <circle cx="9" cy="14" r="1.2" fill="currentColor"/>
+              <circle cx="15" cy="14" r="1.2" fill="currentColor"/>
+            </svg>
+          </div>
+          <div>
+            <h1>EduFunnel AI Assistant</h1>
+            <p>Asisten virtual untuk membantu Anda memahami data, peluang, dan informasi penerimaan Polimedia.</p>
+          </div>
+        </div>
+        <div class="chat-header-actions">
+          <div id="chatStatusWrap">${getStatusBadgeMarkup()}</div>
+          <button type="button" id="btnNewChat" class="btn-secondary">Percakapan Baru</button>
+          <button type="button" id="btnClearChat" class="btn-secondary">Hapus Chat</button>
+        </div>
+      </header>
+
+      <div id="chatMessagesContainer" class="chat-messages"></div>
+
+      <div class="chat-input-area">
+        <form id="chatForm" class="chat-form">
+          <textarea
+            id="chatInput"
+            class="chat-textarea"
+            rows="1"
+            maxlength="1000"
+            placeholder="Tanyakan sesuatu tentang EduFunnel..."
+            required
+          ></textarea>
+          <button type="submit" id="chatSendBtn" class="chat-send-btn">
+            <span>Kirim</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="22" y1="2" x2="11" y2="13"/>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+            </svg>
+          </button>
+        </form>
+        <div class="chat-input-hint">
+          <span>Enter untuk kirim • Shift + Enter untuk baris baru</span>
+          <span id="chatCharCount">0 / 1000</span>
+        </div>
+      </div>
+    </section>
+  `;
+
+  renderChatMessagesList(messages);
+  setupChatbotEvents();
+}
+
+function renderChatMessagesList(messages) {
+  const container = document.getElementById("chatMessagesContainer");
+  if (!container) return;
+
+  if (!messages.length) {
+    const chipsHtml = CHAT_SUGGESTIONS.map(
+      q => `<button type="button" class="suggestion-chip" data-suggestion="${escapeHtml(q)}">${escapeHtml(q)}</button>`
+    ).join("");
+
+    container.innerHTML = `
+      <div class="chat-welcome">
+        <h2>Halo! Saya EduFunnel AI Assistant.</h2>
+        <p>Saya siap membantu Anda memahami peluang masuk, data penerimaan, jalur seleksi, dan informasi program studi Polimedia.</p>
+        <div class="suggestion-chips">${chipsHtml}</div>
+      </div>
+    `;
+
+    container.querySelectorAll(".suggestion-chip").forEach(btn => {
+      btn.addEventListener("click", function () {
+        sendChatMessage(btn.dataset.suggestion);
+      });
+    });
+    return;
+  }
+
+  container.innerHTML = "";
+  messages.forEach((msg, idx) => {
+    const row = document.createElement("div");
+    row.className = `msg-row ${msg.role}${msg.isError ? " error" : ""}`;
+
+    if (msg.role === "assistant") {
+      const avatar = document.createElement("div");
+      avatar.className = "msg-avatar";
+      avatar.textContent = "AI";
+      row.appendChild(avatar);
+    }
+
+    const bubble = document.createElement("div");
+    bubble.className = "msg-bubble";
+
+    const contentDiv = document.createElement("div");
+    if (msg.role === "user") {
+      contentDiv.textContent = msg.content;
+    } else {
+      contentDiv.innerHTML = formatAiReply(msg.content);
+    }
+    bubble.appendChild(contentDiv);
+
+    if (msg.isError && msg.retryMessage) {
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "msg-retry-btn";
+      retryBtn.textContent = "Coba Lagi";
+      retryBtn.onclick = function () {
+        const current = getChatMessages();
+        current.splice(idx, 1);
+        saveChatMessages(current);
+        sendChatMessage(msg.retryMessage, true);
+      };
+      bubble.appendChild(retryBtn);
+    }
+
+    const timeEl = document.createElement("span");
+    timeEl.className = "msg-time";
+    timeEl.textContent = msg.time || "";
+    bubble.appendChild(timeEl);
+
+    row.appendChild(bubble);
+    container.appendChild(row);
+  });
+
+  container.scrollTop = container.scrollHeight;
+}
+
+function showTypingIndicator() {
+  const container = document.getElementById("chatMessagesContainer");
+  if (!container) return;
+
+  const existing = document.getElementById("chatTypingRow");
+  if (existing) existing.remove();
+
+  const row = document.createElement("div");
+  row.id = "chatTypingRow";
+  row.className = "msg-row assistant";
+  row.innerHTML = `
+    <div class="msg-avatar">AI</div>
+    <div class="msg-bubble">
+      <div class="typing-indicator">
+        <span>EduFunnel AI sedang mengetik</span>
+        <span class="typing-dots"><span></span><span></span><span></span></span>
+      </div>
+    </div>
+  `;
+  container.appendChild(row);
+  container.scrollTop = container.scrollHeight;
+}
+
+function setupChatbotEvents() {
+  const form = document.getElementById("chatForm");
+  const input = document.getElementById("chatInput");
+  const charCount = document.getElementById("chatCharCount");
+  const btnNewChat = document.getElementById("btnNewChat");
+  const btnClearChat = document.getElementById("btnClearChat");
+
+  if (btnNewChat) btnNewChat.onclick = resetChatSession;
+  if (btnClearChat) btnClearChat.onclick = resetChatSession;
+
+  if (input) {
+    input.addEventListener("input", function () {
+      input.style.height = "auto";
+      input.style.height = Math.min(input.scrollHeight, 130) + "px";
+      if (charCount) charCount.textContent = `${input.value.length} / 1000`;
+    });
+
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        if (form) form.requestSubmit();
+      }
+    });
+  }
+
+  if (form) {
+    form.onsubmit = function (e) {
+      e.preventDefault();
+      const text = input ? input.value.trim() : "";
+      if (!text || isChatSending) return;
+      input.value = "";
+      input.style.height = "auto";
+      if (charCount) charCount.textContent = "0 / 1000";
+      sendChatMessage(text);
+    };
+  }
+}
+
+async function sendChatMessage(text, isRetry = false) {
+  if (isChatSending || !text || !text.trim()) return;
+  isChatSending = true;
+
+  const sendBtn = document.getElementById("chatSendBtn");
+  const input = document.getElementById("chatInput");
+  if (sendBtn) sendBtn.disabled = true;
+  if (input) input.disabled = true;
+
+  const messages = getChatMessages();
+  if (!isRetry) {
+    messages.push({
+      role: "user",
+      content: text.trim(),
+      time: getCurrentTimeLabel()
+    });
+    saveChatMessages(messages);
+  }
+
+  renderChatMessagesList(messages);
+  showTypingIndicator();
+
+  const historyForPayload = messages
+    .filter(m => !m.isError)
+    .slice(0, -1)
+    .slice(-8)
+    .map(m => ({ role: m.role, content: m.content }));
+
+  try {
+    const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+    const apiUrl = isLocal ? "http://localhost:4000/api/chatbot" : "/api/chatbot";
+
+    const resp = await fetch(apiUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "chat",
+        message: text.trim(),
+        session_id: getChatSessionId(),
+        history: historyForPayload,
+        context: buildEduFunnelContext()
+      })
+    });
+
+    const data = await resp.json();
+    if (!resp.ok || !data.success || !data.reply) {
+      throw new Error(data.error || "Respons AI tidak valid.");
+    }
+
+    chatConnectionState = "connected";
+    messages.push({
+      role: "assistant",
+      content: data.reply,
+      time: getCurrentTimeLabel()
+    });
+  } catch (err) {
+    chatConnectionState = "error";
+    messages.push({
+      role: "assistant",
+      content: `Gagal menerima jawaban AI: ${err.message}`,
+      time: getCurrentTimeLabel(),
+      isError: true,
+      retryMessage: text.trim()
+    });
+  } finally {
+    isChatSending = false;
+    saveChatMessages(messages);
+    if (currentPage === "chatbot") {
+      const statusWrap = document.getElementById("chatStatusWrap");
+      if (statusWrap) statusWrap.innerHTML = getStatusBadgeMarkup();
+      renderChatMessagesList(messages);
+      if (sendBtn) sendBtn.disabled = false;
+      if (input) {
+        input.disabled = false;
+        input.focus();
+      }
+    }
+  }
 }
 
 /* ================= INIT ================= */
