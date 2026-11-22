@@ -26,7 +26,6 @@ const sidebar = document.getElementById("sidebar");
 const sidebarOverlay = document.getElementById("sidebarOverlay");
 const openSidebarBtn = document.getElementById("openSidebarBtn");
 const closeSidebarBtn = document.getElementById("closeSidebarBtn");
-
 const floatingAiBtn = document.getElementById("floatingAiBtn");
 
 const PAGE_TITLES = {
@@ -43,17 +42,6 @@ if (floatingAiBtn) {
     closeMobileSidebar();
     renderPage("chatbot");
   });
-
-if (floatingAiBtn) {
-    floatingAiBtn.classList.toggle("hidden", page === "chatbot");
-  }
-
-  if (page === "overview") renderOverview();
-  if (page === "calculator") renderCalculator();
-  if (page === "chatbot") renderChatbot();
-  if (page === "funnel") renderFunnelDepth();
-  if (page === "channel") renderChannelAnalysis();
-  if (page === "table") renderDataTable();
 }
 
 /* ================= MOBILE SIDEBAR DRAWER ================= */
@@ -311,9 +299,13 @@ function getSummaryStages(summary) {
 
 /* ================= FETCH & SETUP AWAL ================= */
 async function fetchEduFunnelData() {
-  appData = JSON.parse(JSON.stringify(window.eduFunnelData));
   setupNavigation();
   setupFilters();
+  if (!window.eduFunnelData) {
+    app.innerHTML = `<div class="info-banner"><strong>Perhatian:</strong> File data sumber (<code>js/data_funnel.js</code>) belum terbaca.</div>`;
+    return;
+  }
+  appData = JSON.parse(JSON.stringify(window.eduFunnelData));
   renderPage(currentPage);
 }
 
@@ -361,6 +353,11 @@ function renderPage(page) {
     channelFilterWrap.style.display = page === "calculator" ? "none" : "flex";
   }
 
+  // Sembunyikan tombol floating saat berada di halaman Chatbot AI
+  if (floatingAiBtn) {
+    floatingAiBtn.classList.toggle("hidden", page === "chatbot");
+  }
+
   // Sinkronkan status aktif sidebar
   document.querySelectorAll(".menu-item").forEach(el => {
     el.classList.toggle("active", el.dataset.page === page);
@@ -368,6 +365,7 @@ function renderPage(page) {
 
   if (page === "overview") renderOverview();
   if (page === "calculator") renderCalculator();
+  if (page === "chatbot") renderChatbot();
   if (page === "funnel") renderFunnelDepth();
   if (page === "channel") renderChannelAnalysis();
   if (page === "table") renderDataTable();
@@ -530,7 +528,6 @@ function renderCalculator() {
     </div>
   `;
 
-  // Pasang event listener tepat setelah elemen formulir selesai dirender
   setupCalculatorForm();
 }
 
@@ -786,7 +783,6 @@ function renderDataTable() {
     </div>
   `;
 
-  // Fitur pencarian Tabel 3 tanpa mengubah data sumber
   const searchInput = document.getElementById("prodiSearchInput");
   if (searchInput) {
     searchInput.addEventListener("input", function () {
@@ -957,6 +953,7 @@ function setupCalculatorForm() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          action: "prediction",
           nama,
           email,
           prodi: prodiName,
