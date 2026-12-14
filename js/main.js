@@ -148,6 +148,9 @@ function showDashboardPage() {
   if (loginPage) loginPage.classList.add("hidden");
   if (dashboardPage) dashboardPage.classList.remove("hidden");
   if (dateFilter) dateFilter.value = currentDateRange;
+  if (app) {
+    app.innerHTML = `<div class="card"><p style="color:var(--text-muted); font-size:13.5px;">Memuat data dashboard...</p></div>`;
+  }
   fetchEduFunnelData();
 }
 
@@ -231,6 +234,12 @@ if (loginForm) {
       currentUserProfile = profile;
       isAdminUser = isAdmin;
       chatLoadedFromCloud = false;
+      chatConnectionState = "idle";
+      lastTrackedPage = null;
+      currentPage = "overview";
+      sessionStorage.removeItem(CHAT_STORAGE_KEY);
+      sessionStorage.removeItem(CHAT_SESSION_KEY);
+      if (app) app.innerHTML = "";
 
       if (isAdmin) {
         alert("Selamat datang, Admin Polimedia (" + email + ")!");
@@ -261,8 +270,14 @@ if (logoutButton) {
     currentUserProfile = null;
     isAdminUser = false;
     chatLoadedFromCloud = false;
+    chatConnectionState = "idle";
     lastTrackedPage = null;
     currentPage = "overview";
+    if (monthlyChart) {
+      monthlyChart.destroy();
+      monthlyChart = null;
+    }
+    if (app) app.innerHTML = "";
     updateRoleBasedUI();
     sessionStorage.removeItem(CHAT_STORAGE_KEY);
     sessionStorage.removeItem(CHAT_SESSION_KEY);
@@ -1234,9 +1249,18 @@ async function loadSimulationHistoryUI() {
     return;
   }
 
-  const rows = await getUserSimulationsFromFirestore(currentUser.uid, 5);
+  const requestedUid = currentUser.uid;
+  const requestedEmail = currentUser.email || "";
+  container.innerHTML = `<p style="font-size:13px; color:var(--text-muted);">Memuat riwayat simulasi akun ${escapeHtml(requestedEmail)}...</p>`;
+
+  const rawRows = await getUserSimulationsFromFirestore(requestedUid, 5);
+
+  // Pastikan user tidak sempat berganti akun saat query Firestore berjalan
+  if (!currentUser || currentUser.uid !== requestedUid) return;
+
+  const rows = rawRows.filter((item) => item && item.uid === requestedUid);
   if (!rows.length) {
-    container.innerHTML = `<p style="font-size:13px; color:var(--text-muted);">Belum ada riwayat simulasi tersimpan. Coba hitung peluang Anda di atas.</p>`;
+    container.innerHTML = `<p style="font-size:13px; color:var(--text-muted);">Belum ada riwayat simulasi tersimpan untuk akun <strong>${escapeHtml(requestedEmail)}</strong>. Coba hitung peluang Anda di atas.</p>`;
     return;
   }
 
