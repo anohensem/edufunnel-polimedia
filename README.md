@@ -1,90 +1,49 @@
-# EduFunnel Dashboard
+# EduFunnel Polimedia Dashboard
 
-EduFunnel adalah dashboard funnel penerimaan mahasiswa berbasis HTML, CSS, JavaScript vanilla, Chart.js, dan Supabase.
+EduFunnel adalah dashboard analitik & prediksi peluang penerimaan mahasiswa baru (PMB) Polimedia berbasis HTML, CSS, JavaScript vanilla, Chart.js, **Firebase (Authentication & Cloud Firestore)**, **Vercel Serverless Functions**, dan **Chatbot AI n8n**.
 
-## Setup Supabase
+## Arsitektur Layanan
 
-1. Buka project Supabase.
-2. Masuk ke menu **SQL Editor**.
-3. Buka file `supabase_schema.sql` dari project ini.
-4. Salin seluruh isi file tersebut ke SQL Editor.
-5. Klik **Run**.
+- **Frontend & Serverless API**: Vercel (`index.html`, `js/`, `css/`, `api/chatbot.js`, `api/hitung-peluang.js`)
+- **Authentication**: Firebase Authentication (Email/Password)
+- **Database**: Cloud Firestore dengan 4 koleksi utama:
+  - `profiles` — profil pengguna & role (`admin` / `user`)
+  - `edufunnel_data` — data analitik PMB Polimedia (`metadata`, `yearly_datasets`, `prodi_list`) dengan fallback otomatis ke `js/data_funnel.js`
+  - `simulations` — riwayat kalkulator simulasi peluang per user
+  - `chat_sessions` — riwayat percakapan Chatbot AI per user
+- **AI & Automation**: n8n Webhook (`N8N_WEBHOOK_URL` & `N8N_CHAT_WEBHOOK_URL` di Vercel Environment Variables)
 
-SQL tersebut akan membuat tabel:
+## Setup Firebase
 
-- `summary_metrics`
-- `funnel_sources`
-- `monthly_channel_traffic`
-- `daily_channel_traffic`
+Untuk panduan lengkap langkah demi langkah (membuat project Firebase, mengaktifkan Auth & Firestore, memasang Security Rules, seeding data awal, hingga deploy ke Vercel), baca file:
 
-SQL juga mengaktifkan Row Level Security dan membuat policy `select` untuk role `anon`, sehingga dashboard frontend bisa membaca data menggunakan publishable/anon key.
+- **[FIREBASE_MIGRATION.md](./FIREBASE_MIGRATION.md)**
 
-## Konfigurasi Supabase
+Ringkasan cepat:
+1. Isi konfigurasi Web App Firebase Anda di `js/firebase-config.js`.
+2. Aktifkan **Authentication -> Sign-in method -> Email/Password** di Firebase Console, lalu tambahkan domain Vercel Anda di **Authorized domains**.
+3. Buat **Cloud Firestore** lalu salin isi `firestore.rules` ke tab **Rules** dan klik **Publish**.
+4. Login sebagai Admin (`edufunnelpolimedia@gmail.com`), lalu klik tombol **Seed Data Awal ke Firestore** di halaman Dashboard.
 
-Konfigurasi ada di bagian atas `js/main.js`:
-
-```js
-const SUPABASE_URL = "https://tyjgxjawjqwerwemzkhy.supabase.co";
-const SUPABASE_ANON_KEY = "isi_dengan_publishable_anon_key";
-```
-
-Project ini sudah diisi dengan URL Supabase dan publishable key yang diberikan. Jika memakai project Supabase lain, ganti dua nilai tersebut. Gunakan hanya publishable/anon key di frontend. Jangan memakai service role key atau secret key di file frontend.
-
-## Setup Login User
-
-Login dan register user memakai **Supabase Auth**.
-
-1. Buka Supabase Dashboard.
-2. Masuk ke **Authentication**.
-3. Buka menu **Users** untuk melihat user yang sudah register dari dashboard.
-4. Jika ingin register langsung bisa login tanpa cek email, buka **Authentication > Providers > Email** lalu matikan **Confirm email**.
-5. Jika **Confirm email** aktif, user harus membuka email verifikasi terlebih dahulu sebelum login.
-
-Data email dan password tidak disimpan di `localStorage`. Session login dikelola oleh Supabase Auth.
-
-## Menjalankan Project
-
-Cara paling mudah:
+## Menjalankan Secara Lokal
 
 1. Buka folder project di VS Code.
 2. Install extension **Live Server** jika belum ada.
-3. Klik kanan `index.html`.
-4. Pilih **Open with Live Server**.
+3. Klik kanan `index.html` -> pilih **Open with Live Server**.
+   > Jangan membuka `index.html` langsung via `file://` karena ES Modules dan Firebase Auth memerlukan server HTTP lokal (`localhost` / `127.0.0.1`).
+4. Untuk menguji koneksi n8n secara lokal, jalankan `docker-compose up` agar backend lokal (`http://localhost:4000`) dan n8n aktif.
 
-Dashboard akan mencoba mengambil data dari Supabase terlebih dahulu. Jika Supabase belum bisa diakses, query gagal, atau schema belum dijalankan, dashboard otomatis menggunakan fallback dari `data_funnel.json` atau `js/data_funnel.js`.
+## Fitur Utama
 
-## Struktur Data
-
-Data Supabase di-mapping kembali ke format lama agar UI dashboard tetap compatible:
-
-- `summary`
-- `metric_cards`
-- `funnel_stages`
-- `funnel_data`
-- `sources`
-- `monthly_channel_traffic`
-- `daily_channel_traffic`
-
-Sumber data berdasarkan filter periode:
-
-- **Last 7 Days** memakai `daily_channel_traffic`.
-- **This Month** memakai `monthly_channel_traffic` bulan terakhir.
-- **This Year** memakai `summary_metrics` dan `funnel_sources`, dengan chart bulanan dari `monthly_channel_traffic`.
-
-Dengan mapping ini, fitur lama tetap berjalan:
-
-- metric cards
-- funnel overview
-- channel analysis
-- monthly traffic chart
-- filter periode
-- filter channel
-- search data
-- download report
+- Login, Register, Logout & Persistent Session (Firebase Auth + Role Admin di Firestore)
+- Dashboard Ringkasan PMB Polimedia (2022–Prediksi 2026) dengan filter Periode & Jalur
+- Kalkulator Simulasi Peluang + Integrasi AI Agent n8n + Riwayat Simulasi tersimpan di Firestore
+- Chatbot AI Assistant terhubung ke n8n + Riwayat Percakapan per user tersimpan di Firestore
+- Tahapan Seleksi (Funnel), Perbandingan Jalur (Chart.js), & Tabel 16 Prodi dengan pencarian
+- Ekspor Laporan ke PDF, Excel/CSV, dan JSON
 
 ## Catatan Keamanan
 
-- Jangan commit service role key.
-- Jangan simpan secret key di JavaScript frontend.
-- Publishable/anon key boleh digunakan di frontend selama policy Supabase sudah dibatasi sesuai kebutuhan.
-- User authentication memakai Supabase Auth, bukan penyimpanan password manual di browser.
+- `firebaseConfig` di `js/firebase-config.js` adalah konfigurasi publik Web App; keamanan akses data dijaga oleh `firestore.rules` dan Firebase Authentication.
+- Jangan pernah menyimpan Admin SDK private key / service account JSON di repository frontend.
+- Pastikan URL webhook n8n disimpan di **Environment Variables** Vercel (`N8N_WEBHOOK_URL`, `N8N_CHAT_WEBHOOK_URL`), bukan hardcoded di frontend.

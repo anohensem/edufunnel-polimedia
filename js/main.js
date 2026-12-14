@@ -1,12 +1,30 @@
+import {
+  isFirebaseConfigured,
+  registerWithFirebase,
+  loginWithFirebase,
+  logoutFromFirebase,
+  subscribeAuthState,
+  getFriendlyFirebaseError,
+  loadEduFunnelDataFromFirestore,
+  seedEduFunnelDataToFirestore,
+  saveSimulationToFirestore,
+  getUserSimulationsFromFirestore,
+  loadLatestChatSessionFromFirestore,
+  saveChatSessionToFirestore,
+  deleteChatSessionFromFirestore
+} from "./firebase-service.js";
+
 let appData = null;
 let monthlyChart = null;
 let currentPage = "overview";
 let currentChannel = "all";
 let currentDateRange = "2025"; // Default langsung menampilkan Tahun 2025
-let supabaseClient = null;
-
-const SUPABASE_URL = "https://htjqavjtldidioumraxm.supabase.co";
-const SUPABASE_ANON_KEY = "sb_publishable_rzGMjGk5gBVdy3NNxsxOcA_42_GjQwo";
+let currentUser = null;
+let currentUserProfile = null;
+let isAdminUser = false;
+let dataSourceStatus = "local_fallback";
+let chatLoadedFromCloud = false;
+let isManualLoginFlow = false;
 
 /* ================= ELEMENTS ================= */
 const registerPage = document.getElementById("registerPage");
@@ -92,17 +110,25 @@ function setButtonLoading(button, isLoading, loadingText) {
   button.disabled = false;
 }
 
-function createSupabaseClient() {
-  if (!window.supabase || !window.supabase.createClient) {
-    throw new Error("Supabase client belum dimuat.");
-  }
-  if (!supabaseClient) {
-    supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-  }
-  return supabaseClient;
+function showFirebaseConfigNoticeIfNeeded() {
+  if (isFirebaseConfigured()) return;
+  const existing = document.getElementById("firebaseConfigNotice");
+  if (existing) return;
+  const authCard = loginPage ? loginPage.querySelector(".auth-card") : null;
+  if (!authCard) return;
+  const notice = document.createElement("div");
+  notice.id = "firebaseConfigNotice";
+  notice.className = "info-banner";
+  notice.style.marginBottom = "16px";
+  notice.innerHTML = `
+    <strong>Konfigurasi Firebase Belum Diisi:</strong>
+    Lengkapi objek <code>firebaseConfig</code> di file <code>js/firebase-config.js</code>
+    sesuai panduan di <code>FIREBASE_MIGRATION.md</code> agar login &amp; Firestore aktif.
+  `;
+  authCard.insertBefore(notice, authCard.querySelector("h3"));
 }
 
-/* ================= AUTH (REGISTER, LOGIN ADMIN/USER & LOGOUT) ================= */
+/* ================= AUTH (FIREBASE AUTH + PROFILES FIRESTORE) ================= */
 if (goToLogin) goToLogin.addEventListener("click", showLoginPage);
 if (goToRegister) goToRegister.addEventListener("click", showRegisterPage);
 
@@ -122,20 +148,16 @@ if (registerForm) {
     }
 
     try {
+      isManualLoginFlow = true;
       setButtonLoading(submitBtn, true, "Mendaftarkan...");
-      const client = createSupabaseClient();
-      const { error } = await client.auth.signUp({
-        email: email,
-        password: password,
-        options: { data: { full_name: name } }
-      });
-      if (error) throw error;
+      await registerWithFirebase(name, email, password);
       registerForm.reset();
-      alert("Pendaftaran berhasil! Silakan masuk dengan akun Anda.");
+      alert("Pendaftaran berhasil! Akun Anda tersimpan di Firebase. Silakan masuk dengan akun Anda.");
       showLoginPage();
     } catch (err) {
-      alert("Gagal mendaftar: " + err.message);
+      alert("Gagal mendaftar: " + getFriendlyFirebaseError(err));
     } finally {
+      isManualLoginFlow = false;
       setButtonLoading(submitBtn, false);
     }
   });
@@ -149,27 +171,13 @@ if (loginForm) {
     const submitBtn = loginForm.querySelector("button[type='submit']");
 
     try {
+      isManualLoginFlow = true;
       setButtonLoading(submitBtn, true, "Memeriksa...");
-      const client = createSupabaseClient();
-      const { data, error } = await client.auth.signInWithPassword({
-        email: email,
-        password: password
-      });
-      if (error) throw error;
-
-      let isAdmin = email.toLowerCase() === "edufunnelpolimedia@gmail.com";
-      try {
-        const { data: profile } = await client
-          .from("profiles")
-          .select("role")
-          .eq("id", data.user.id)
-          .maybeSingle();
-        if (profile && profile.role === "admin") {
-          isAdmin = true;
-        }
-      } catch (profileErr) {
-        console.warn("Cek tabel profiles dilewati:", profileErr);
-      }
+      const { user, profile, isAdmin } = await loginWithFirebase(email, password);
+      currentUser = user;
+      currentUserProfile = profile;
+      isAdminUser = isAdmin;
+      chatLoadedFromCloud = false;
 
       if (isAdmin) {
         alert("Selamat datang, Admin Polimedia (" + email + ")!");
@@ -179,8 +187,9 @@ if (loginForm) {
       loginForm.reset();
       showDashboardPage();
     } catch (err) {
-      alert("Login gagal: " + err.message);
+      alert("Login gagal: " + getFriendlyFirebaseError(err));
     } finally {
+      isManualLoginFlow = false;
       setButtonLoading(submitBtn, false);
     }
   });
@@ -190,13 +199,16 @@ if (logoutButton) {
   logoutButton.addEventListener("click", async function (e) {
     e.preventDefault();
     try {
-      const client = createSupabaseClient();
-      await client.auth.signOut();
+      await logoutFromFirebase();
     } catch (err) {
-      console.warn("Gagal sign out dari Supabase:", err);
+      console.warn("Gagal sign out dari Firebase:", err);
     }
-    localStorage.clear();
-    sessionStorage.clear();
+    currentUser = null;
+    currentUserProfile = null;
+    isAdminUser = false;
+    chatLoadedFromCloud = false;
+    sessionStorage.removeItem(CHAT_STORAGE_KEY);
+    sessionStorage.removeItem(CHAT_SESSION_KEY);
     closeMobileSidebar();
     showLoginPage();
   });
@@ -297,7 +309,7 @@ function getSummaryStages(summary) {
   ];
 }
 
-/* ================= FETCH & SETUP AWAL ================= */
+/* ================= FETCH & SETUP AWAL (FIRESTORE + FALLBACK LOKAL) ================= */
 async function fetchEduFunnelData() {
   setupNavigation();
   setupFilters();
@@ -305,8 +317,47 @@ async function fetchEduFunnelData() {
     app.innerHTML = `<div class="info-banner"><strong>Perhatian:</strong> File data sumber (<code>js/data_funnel.js</code>) belum terbaca.</div>`;
     return;
   }
-  appData = JSON.parse(JSON.stringify(window.eduFunnelData));
+
+  const loaded = await loadEduFunnelDataFromFirestore(window.eduFunnelData);
+  appData = loaded.data;
+  dataSourceStatus = loaded.source;
   renderPage(currentPage);
+}
+
+function getDataSourceBadgeText() {
+  if (dataSourceStatus === "firestore") {
+    return "Database Aktif: Firebase Firestore";
+  }
+  if (dataSourceStatus === "local_not_seeded") {
+    return "Sumber Data: Lokal (Firestore belum di-seed)";
+  }
+  return "Sumber Data: Fallback Lokal";
+}
+
+function setupAdminSeedButton() {
+  const btn = document.getElementById("btnSeedFirestore");
+  if (!btn) return;
+  btn.addEventListener("click", async function () {
+    if (!window.eduFunnelData) {
+      alert("Data lokal js/data_funnel.js tidak ditemukan.");
+      return;
+    }
+    try {
+      setButtonLoading(btn, true, "Menyimpan ke Firestore...");
+      await seedEduFunnelDataToFirestore(
+        window.eduFunnelData,
+        currentUser ? currentUser.email : ""
+      );
+      dataSourceStatus = "firestore";
+      appData = JSON.parse(JSON.stringify(window.eduFunnelData));
+      alert("Berhasil! Data analitik PMB Polimedia sudah tersimpan di Cloud Firestore (koleksi edufunnel_data).");
+      renderPage(currentPage);
+    } catch (err) {
+      alert("Gagal menyimpan data ke Firestore: " + getFriendlyFirebaseError(err));
+    } finally {
+      setButtonLoading(btn, false);
+    }
+  });
 }
 
 function setupNavigation() {
@@ -383,8 +434,20 @@ function renderOverview() {
 
   app.innerHTML = `
     <header class="page-header">
-      <div class="page-kicker">Laporan Analitik Peluang Masuk Polimedia</div>
-      <h1>${metrics.yearLabel}</h1>
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px;">
+        <div>
+          <div class="page-kicker">Laporan Analitik Peluang Masuk Polimedia</div>
+          <h1>${metrics.yearLabel}</h1>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span class="badge-neutral">${getDataSourceBadgeText()}</span>
+          ${isAdminUser ? `
+            <button type="button" id="btnSeedFirestore" class="btn-secondary" style="padding:6px 12px; font-size:12px;">
+              ${dataSourceStatus === "firestore" ? "Sinkronkan Ulang ke Firestore" : "Seed Data Awal ke Firestore"}
+            </button>
+          ` : ""}
+        </div>
+      </div>
       <p class="page-desc">${metrics.catatan}</p>
     </header>
 
@@ -460,6 +523,7 @@ function renderOverview() {
   `;
 
   renderFunnelBars("overviewFunnel", stages);
+  setupAdminSeedButton();
 }
 
 /* ================= 2. HALAMAN KALKULATOR SIMULASI ================= */
@@ -525,10 +589,24 @@ function renderCalculator() {
       </section>
 
       <section id="hasilSimulasi" class="card hidden"></section>
+
+      <section class="card" id="riwayatSimulasiSection">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+          <div>
+            <h2 class="card-title" style="margin-bottom:2px;">Riwayat Simulasi Anda</h2>
+            <p class="card-subtitle" style="margin-bottom:0;">5 hasil kalkulasi terakhir yang tersimpan di Firebase Firestore.</p>
+          </div>
+          <span class="badge-neutral">Firebase Firestore</span>
+        </div>
+        <div id="riwayatSimulasiList">
+          <p style="font-size:13px; color:var(--text-muted);">Memuat riwayat simulasi...</p>
+        </div>
+      </section>
     </div>
   `;
 
   setupCalculatorForm();
+  loadSimulationHistoryUI();
 }
 
 /* ================= 3. HALAMAN TAHAPAN SELEKSI (FUNNEL DEPTH) ================= */
@@ -942,7 +1020,9 @@ function setupCalculatorForm() {
     const peluangTidakLolos = Number((100 - peluangLolos).toFixed(2));
 
     let statusWebhook = "Dihitung dengan Mesin Analitik Polimedia";
+    let statusFirestore = "";
     let aiAnalysisText = null;
+    let n8nSent = false;
 
     try {
       setButtonLoading(submitBtn, true, "Menganalisis & Menghubungi AI...");
@@ -967,7 +1047,8 @@ function setupCalculatorForm() {
 
       if (resp.ok) {
         const resData = await resp.json();
-        statusWebhook = resData.n8n_sent
+        n8nSent = Boolean(resData.n8n_sent);
+        statusWebhook = n8nSent
           ? "Data berhasil diproses Server & dikirim ke Webhook n8n."
           : "Data diproses Server (Webhook n8n belum merespons).";
         if (resData.ai_analysis) {
@@ -978,6 +1059,28 @@ function setupCalculatorForm() {
       }
     } catch (err) {
       statusWebhook = "Gagal menghubungi server API (hasil simulasi lokal tetap ditampilkan).";
+    }
+
+    try {
+      if (currentUser && isFirebaseConfigured()) {
+        await saveSimulationToFirestore(currentUser, {
+          nama,
+          email,
+          prodi: prodiName,
+          jalur,
+          nilai: nilaiInput,
+          tahun_acuan: metricsTahun.yearLabel,
+          peluang_lolos: peluangLolos,
+          peluang_tidak_lolos: peluangTidakLolos,
+          ai_analysis: aiAnalysisText,
+          n8n_sent: n8nSent
+        });
+        statusFirestore = " • Riwayat tersimpan di Firebase Firestore.";
+        loadSimulationHistoryUI();
+      }
+    } catch (fsErr) {
+      console.warn("Gagal menyimpan riwayat simulasi ke Firestore:", fsErr);
+      statusFirestore = " • Gagal menyimpan riwayat ke Firestore.";
     } finally {
       setButtonLoading(submitBtn, false);
     }
@@ -986,14 +1089,14 @@ function setupCalculatorForm() {
     boxHasil.innerHTML = `
       <div class="result-panel">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-          <h2 class="card-title" style="margin:0;">Hasil Analisis Peluang: ${nama}</h2>
-          <span class="badge-neutral">Acuan: ${metricsTahun.yearLabel}</span>
+          <h2 class="card-title" style="margin:0;">Hasil Analisis Peluang: ${escapeHtml(nama)}</h2>
+          <span class="badge-neutral">Acuan: ${escapeHtml(metricsTahun.yearLabel)}</span>
         </div>
 
         <div style="font-size:13.5px; color:var(--text-secondary); margin-bottom:14px; display:flex; flex-direction:column; gap:4px;">
-          <div><strong>Program Studi &amp; Jalur:</strong> ${prodiName} — Jalur ${jalur}</div>
-          <div><strong>Rasio Dasar Jalur ${jalur}:</strong> ${dataJalur.berkuliah.toLocaleString("id-ID")} diterima dari ${dataJalur.pengunjung.toLocaleString("id-ID")} pendaftar (Peluang dasar: <strong>${formatPersen(baseRateJalur)}</strong>)</div>
-          <div><strong>Evaluasi Nilai:</strong> ${kategoriNilai} — Tingkat Persaingan: <strong>${prodiObj.keketatan}</strong></div>
+          <div><strong>Program Studi &amp; Jalur:</strong> ${escapeHtml(prodiName)} — Jalur ${escapeHtml(jalur)}</div>
+          <div><strong>Rasio Dasar Jalur ${escapeHtml(jalur)}:</strong> ${dataJalur.berkuliah.toLocaleString("id-ID")} diterima dari ${dataJalur.pengunjung.toLocaleString("id-ID")} pendaftar (Peluang dasar: <strong>${formatPersen(baseRateJalur)}</strong>)</div>
+          <div><strong>Evaluasi Nilai:</strong> ${escapeHtml(kategoriNilai)} — Tingkat Persaingan: <strong>${escapeHtml(prodiObj.keketatan)}</strong></div>
         </div>
 
         <div class="prob-bar-wrap" style="margin-bottom:12px;">
@@ -1013,14 +1116,64 @@ function setupCalculatorForm() {
         ${aiAnalysisText ? `
           <div class="ai-analysis-box">
             <strong class="ai-title">Rekomendasi Konselor AI Polimedia (Gemini via n8n)</strong>
-            <div>${aiAnalysisText}</div>
+            <div>${formatAiReply(aiAnalysisText)}</div>
           </div>
         ` : ""}
 
-        <p style="margin-top:12px; font-size:12px; color:var(--text-muted);">Status Integrasi: ${statusWebhook}</p>
+        <p style="margin-top:12px; font-size:12px; color:var(--text-muted);">Status Integrasi: ${escapeHtml(statusWebhook + statusFirestore)}</p>
       </div>
     `;
   };
+}
+
+async function loadSimulationHistoryUI() {
+  const container = document.getElementById("riwayatSimulasiList");
+  if (!container) return;
+
+  if (!currentUser || !isFirebaseConfigured()) {
+    container.innerHTML = `<p style="font-size:13px; color:var(--text-muted);">Riwayat simulasi akan otomatis tersimpan setelah Firebase dikonfigurasi.</p>`;
+    return;
+  }
+
+  const rows = await getUserSimulationsFromFirestore(currentUser.uid, 5);
+  if (!rows.length) {
+    container.innerHTML = `<p style="font-size:13px; color:var(--text-muted);">Belum ada riwayat simulasi tersimpan. Coba hitung peluang Anda di atas.</p>`;
+    return;
+  }
+
+  const tableRows = rows.map(function (item) {
+    const waktu = item.created_at && item.created_at.toDate
+      ? item.created_at.toDate().toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" })
+      : (item.created_at_ms ? new Date(item.created_at_ms).toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" }) : "-");
+    return `
+      <tr>
+        <td>${escapeHtml(waktu)}</td>
+        <td><strong>${escapeHtml(item.prodi || "-")}</strong></td>
+        <td>${escapeHtml(item.jalur || "-")}</td>
+        <td>${escapeHtml(String(item.nilai ?? "-"))}</td>
+        <td><span class="pill-pass">${formatPersen(item.peluang_lolos)}</span></td>
+        <td><span class="pill-fail">${formatPersen(item.peluang_tidak_lolos)}</span></td>
+      </tr>
+    `;
+  }).join("");
+
+  container.innerHTML = `
+    <div class="table-responsive">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Waktu</th>
+            <th>Program Studi</th>
+            <th>Jalur</th>
+            <th>Nilai</th>
+            <th>% Lolos</th>
+            <th>% Tidak Lolos</th>
+          </tr>
+        </thead>
+        <tbody>${tableRows}</tbody>
+      </table>
+    </div>
+  `;
 }
 
 /* ================= EXPORT LAPORAN ================= */
@@ -1109,7 +1262,8 @@ const CHAT_SUGGESTIONS = [
 function getChatSessionId() {
   let sid = sessionStorage.getItem(CHAT_SESSION_KEY);
   if (!sid) {
-    sid = "edufunnel-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+    const userPrefix = currentUser && currentUser.uid ? currentUser.uid.slice(0, 8) + "-" : "";
+    sid = "edufunnel-" + userPrefix + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
     sessionStorage.setItem(CHAT_SESSION_KEY, sid);
   }
   return sid;
@@ -1128,11 +1282,38 @@ function saveChatMessages(messages) {
   sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages));
 }
 
-function resetChatSession() {
+function startNewChatSession() {
+  // Percakapan baru: membuat session_id baru tanpa menghapus sesi lama di Firestore
   sessionStorage.removeItem(CHAT_STORAGE_KEY);
   sessionStorage.removeItem(CHAT_SESSION_KEY);
   getChatSessionId();
   renderChatbot();
+}
+
+async function clearCurrentChatSession() {
+  // Hapus chat saat ini dari Firestore & sessionStorage
+  const activeSessionId = sessionStorage.getItem(CHAT_SESSION_KEY);
+  if (activeSessionId && currentUser && isFirebaseConfigured()) {
+    await deleteChatSessionFromFirestore(activeSessionId);
+  }
+  sessionStorage.removeItem(CHAT_STORAGE_KEY);
+  sessionStorage.removeItem(CHAT_SESSION_KEY);
+  getChatSessionId();
+  renderChatbot();
+}
+
+async function hydrateChatHistoryFromFirestore() {
+  if (chatLoadedFromCloud || !currentUser || !isFirebaseConfigured()) return;
+  chatLoadedFromCloud = true;
+
+  const cloudSession = await loadLatestChatSessionFromFirestore(currentUser.uid);
+  if (cloudSession && cloudSession.messages.length > 0) {
+    sessionStorage.setItem(CHAT_SESSION_KEY, cloudSession.sessionId);
+    saveChatMessages(cloudSession.messages);
+    if (currentPage === "chatbot") {
+      renderChatMessagesList(cloudSession.messages);
+    }
+  }
 }
 
 function escapeHtml(str) {
@@ -1247,6 +1428,7 @@ function renderChatbot() {
 
   renderChatMessagesList(messages);
   setupChatbotEvents();
+  hydrateChatHistoryFromFirestore();
 }
 
 function renderChatMessagesList(messages) {
@@ -1353,8 +1535,8 @@ function setupChatbotEvents() {
   const btnNewChat = document.getElementById("btnNewChat");
   const btnClearChat = document.getElementById("btnClearChat");
 
-  if (btnNewChat) btnNewChat.onclick = resetChatSession;
-  if (btnClearChat) btnClearChat.onclick = resetChatSession;
+  if (btnNewChat) btnNewChat.onclick = startNewChatSession;
+  if (btnClearChat) btnClearChat.onclick = clearCurrentChatSession;
 
   if (input) {
     input.addEventListener("input", function () {
@@ -1451,6 +1633,9 @@ async function sendChatMessage(text, isRetry = false) {
   } finally {
     isChatSending = false;
     saveChatMessages(messages);
+    if (currentUser && isFirebaseConfigured()) {
+      saveChatSessionToFirestore(currentUser.uid, getChatSessionId(), messages);
+    }
     if (currentPage === "chatbot") {
       const statusWrap = document.getElementById("chatStatusWrap");
       if (statusWrap) statusWrap.innerHTML = getStatusBadgeMarkup();
@@ -1464,17 +1649,36 @@ async function sendChatMessage(text, isRetry = false) {
   }
 }
 
-/* ================= INIT ================= */
-window.addEventListener("load", async function () {
-  try {
-    const client = createSupabaseClient();
-    const { data } = await client.auth.getUser();
-    if (data && data.user) {
-      showDashboardPage();
-      return;
-    }
-  } catch (err) {
-    console.warn("Belum ada sesi login aktif:", err);
+/* ================= INIT (FIREBASE AUTH LISTENER) ================= */
+function initApp() {
+  showFirebaseConfigNoticeIfNeeded();
+
+  if (!isFirebaseConfigured()) {
+    showLoginPage();
+    return;
   }
-  showLoginPage();
-});
+
+  subscribeAuthState(function (user, profile, isAdmin) {
+    if (isManualLoginFlow) return;
+
+    if (user) {
+      currentUser = user;
+      currentUserProfile = profile;
+      isAdminUser = isAdmin;
+      chatLoadedFromCloud = false;
+      showDashboardPage();
+    } else {
+      currentUser = null;
+      currentUserProfile = null;
+      isAdminUser = false;
+      chatLoadedFromCloud = false;
+      showLoginPage();
+    }
+  });
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initApp);
+} else {
+  initApp();
+}
