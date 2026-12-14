@@ -171,6 +171,27 @@ export async function logoutFromFirebase() {
   await signOut(auth);
 }
 
+/**
+ * Memperbarui Nama Lengkap user di Firebase Auth dan Firestore `profiles/{uid}`.
+ */
+export async function updateUserProfileName(user, newFullName) {
+  const { db } = getFirebaseInstances();
+  const cleanName = String(newFullName || "").trim();
+  if (!cleanName) {
+    throw new Error("Nama lengkap tidak boleh kosong.");
+  }
+  await updateProfile(user, { displayName: cleanName });
+  await setDoc(
+    doc(db, "profiles", user.uid),
+    {
+      full_name: cleanName,
+      updated_at: serverTimestamp()
+    },
+    { merge: true }
+  );
+  return cleanName;
+}
+
 export function subscribeAuthState(onChange) {
   if (!isFirebaseConfigured()) {
     onChange(null, null, false);

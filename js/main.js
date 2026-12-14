@@ -3,6 +3,7 @@ import {
   registerWithFirebase,
   loginWithFirebase,
   logoutFromFirebase,
+  updateUserProfileName,
   subscribeAuthState,
   getFriendlyFirebaseError,
   loadEduFunnelDataFromFirestore,
@@ -61,9 +62,16 @@ const closeSidebarBtn = document.getElementById("closeSidebarBtn");
 const floatingAiBtn = document.getElementById("floatingAiBtn");
 const adminNavSection = document.getElementById("adminNavSection");
 const sidebarUserCard = document.getElementById("sidebarUserCard");
+const sidebarUserAvatar = document.getElementById("sidebarUserAvatar");
 const sidebarUserName = document.getElementById("sidebarUserName");
 const sidebarUserEmail = document.getElementById("sidebarUserEmail");
 const sidebarUserRoleBadge = document.getElementById("sidebarUserRoleBadge");
+const topbarProfileBtn = document.getElementById("topbarProfileBtn");
+const topbarProfileAvatar = document.getElementById("topbarProfileAvatar");
+const topbarProfileName = document.getElementById("topbarProfileName");
+const topbarProfileRole = document.getElementById("topbarProfileRole");
+
+const SIDEBAR_COLLAPSE_KEY = "edufunnel_sidebar_collapsed_v1";
 
 const PAGE_TITLES = {
   overview: "Dashboard Ringkasan",
@@ -72,30 +80,88 @@ const PAGE_TITLES = {
   funnel: "Tahapan Seleksi",
   channel: "Perbandingan Jalur",
   table: "Tabel Tahun & 16 Prodi",
-  admin_reports: "Laporan Analitik & Otomatisasi Admin"
+  admin_reports: "Laporan Analitik & Otomatisasi Admin",
+  profile: "Profil & Hak Akses Akun"
 };
+
+function getUserInitials(name, email) {
+  const source = String(name || email || "U").trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
+function getCurrentDisplayName() {
+  return (
+    (currentUserProfile && currentUserProfile.full_name) ||
+    (currentUser && currentUser.displayName) ||
+    (isAdminUser ? "Admin Polimedia" : "Pengguna")
+  );
+}
 
 function updateRoleBasedUI() {
   if (adminNavSection) {
     adminNavSection.classList.toggle("hidden", !isAdminUser);
   }
+
+  const hasUser = Boolean(currentUser);
+  const displayName = getCurrentDisplayName();
+  const email = currentUser ? (currentUser.email || "-") : "-";
+  const initials = getUserInitials(displayName, email);
+
   if (sidebarUserCard) {
-    if (currentUser) {
-      sidebarUserCard.classList.remove("hidden");
-      const displayName =
-        (currentUserProfile && currentUserProfile.full_name) ||
-        currentUser.displayName ||
-        (isAdminUser ? "Admin Polimedia" : "Pengguna");
+    sidebarUserCard.classList.toggle("hidden", !hasUser);
+    if (hasUser) {
+      if (sidebarUserAvatar) {
+        sidebarUserAvatar.textContent = initials;
+        sidebarUserAvatar.className = isAdminUser
+          ? "user-avatar user-avatar-admin"
+          : "user-avatar user-avatar-user";
+      }
       if (sidebarUserName) sidebarUserName.textContent = displayName;
-      if (sidebarUserEmail) sidebarUserEmail.textContent = currentUser.email || "-";
+      if (sidebarUserEmail) sidebarUserEmail.textContent = email;
       if (sidebarUserRoleBadge) {
         sidebarUserRoleBadge.textContent = isAdminUser ? "ADMIN" : "USER";
         sidebarUserRoleBadge.className = isAdminUser ? "role-badge-admin" : "role-badge-user";
       }
-    } else {
-      sidebarUserCard.classList.add("hidden");
     }
   }
+
+  if (topbarProfileBtn) {
+    topbarProfileBtn.classList.toggle("hidden", !hasUser);
+    topbarProfileBtn.classList.toggle("is-admin", hasUser && isAdminUser);
+    if (hasUser) {
+      if (topbarProfileAvatar) {
+        topbarProfileAvatar.textContent = initials;
+        topbarProfileAvatar.className = isAdminUser
+          ? "user-avatar user-avatar-admin"
+          : "user-avatar user-avatar-user";
+      }
+      if (topbarProfileName) topbarProfileName.textContent = displayName;
+      if (topbarProfileRole) {
+        topbarProfileRole.textContent = isAdminUser ? "ADMIN" : "USER";
+        topbarProfileRole.className = isAdminUser
+          ? "topbar-role-pill admin"
+          : "topbar-role-pill user";
+      }
+    }
+  }
+}
+
+if (topbarProfileBtn) {
+  topbarProfileBtn.addEventListener("click", function () {
+    closeMobileSidebar();
+    renderPage("profile");
+  });
+}
+
+if (sidebarUserCard) {
+  sidebarUserCard.addEventListener("click", function () {
+    closeMobileSidebar();
+    renderPage("profile");
+  });
 }
 
 function trackActivity(eventType, payload = {}) {
@@ -115,20 +181,52 @@ if (floatingAiBtn) {
   });
 }
 
-/* ================= MOBILE SIDEBAR DRAWER ================= */
+/* ================= SIDEBAR TOGGLE (DESKTOP COLLAPSE & MOBILE DRAWER) ================= */
+function isDesktopViewport() {
+  return window.innerWidth > 1024;
+}
+
+function applySavedDesktopSidebarState() {
+  if (!dashboardPage) return;
+  const savedCollapsed = localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "true";
+  dashboardPage.classList.toggle("sidebar-collapsed", savedCollapsed);
+}
+
 function closeMobileSidebar() {
   if (sidebar) sidebar.classList.remove("open");
   if (sidebarOverlay) sidebarOverlay.classList.remove("open");
 }
 
-if (openSidebarBtn) {
-  openSidebarBtn.addEventListener("click", function () {
+function toggleSidebar() {
+  if (isDesktopViewport()) {
+    if (!dashboardPage) return;
+    const isNowCollapsed = dashboardPage.classList.toggle("sidebar-collapsed");
+    localStorage.setItem(SIDEBAR_COLLAPSE_KEY, String(isNowCollapsed));
+    return;
+  }
+  if (sidebar && sidebar.classList.contains("open")) {
+    closeMobileSidebar();
+  } else {
     if (sidebar) sidebar.classList.add("open");
     if (sidebarOverlay) sidebarOverlay.classList.add("open");
-  });
+  }
 }
-if (closeSidebarBtn) closeSidebarBtn.addEventListener("click", closeMobileSidebar);
+
+function handleSidebarCloseButton() {
+  if (isDesktopViewport()) {
+    if (dashboardPage) {
+      dashboardPage.classList.add("sidebar-collapsed");
+      localStorage.setItem(SIDEBAR_COLLAPSE_KEY, "true");
+    }
+    return;
+  }
+  closeMobileSidebar();
+}
+
+if (openSidebarBtn) openSidebarBtn.addEventListener("click", toggleSidebar);
+if (closeSidebarBtn) closeSidebarBtn.addEventListener("click", handleSidebarCloseButton);
 if (sidebarOverlay) sidebarOverlay.addEventListener("click", closeMobileSidebar);
+applySavedDesktopSidebarState();
 
 /* ================= PAGE SWITCHING & HELPERS ================= */
 function showRegisterPage() {
@@ -482,9 +580,9 @@ function renderPage(page) {
     topbarBreadcrumb.textContent = PAGE_TITLES[page] || "Dashboard";
   }
 
-  // Sembunyikan filter topbar PMB pada halaman khusus Admin Reports
+  // Sembunyikan filter topbar PMB pada halaman khusus Admin Reports atau Profil
   if (topbarFilters) {
-    topbarFilters.style.display = page === "admin_reports" ? "none" : "flex";
+    topbarFilters.style.display = (page === "admin_reports" || page === "profile") ? "none" : "flex";
   }
 
   // Sembunyikan filter jalur global di halaman Kalkulator agar tidak bentrok dengan input jalur kalkulator
@@ -492,9 +590,12 @@ function renderPage(page) {
     channelFilterWrap.style.display = page === "calculator" ? "none" : "flex";
   }
 
-  // Sembunyikan tombol floating saat berada di halaman Chatbot AI atau Laporan Admin
+  // Sembunyikan tombol floating saat berada di halaman Chatbot AI, Laporan Admin, atau Profil
   if (floatingAiBtn) {
-    floatingAiBtn.classList.toggle("hidden", page === "chatbot" || page === "admin_reports");
+    floatingAiBtn.classList.toggle(
+      "hidden",
+      page === "chatbot" || page === "admin_reports" || page === "profile"
+    );
   }
 
   // Sinkronkan status aktif sidebar
@@ -503,7 +604,7 @@ function renderPage(page) {
   });
 
   // Catat klik/kunjungan halaman (hindari duplikasi jika halaman yang sama dirender ulang)
-  if (page !== "admin_reports" && page !== lastTrackedPage) {
+  if (page !== "admin_reports" && page !== "profile" && page !== lastTrackedPage) {
     lastTrackedPage = page;
     trackActivity("page_view", { page });
   }
@@ -515,6 +616,7 @@ function renderPage(page) {
   if (page === "channel") renderChannelAnalysis();
   if (page === "table") renderDataTable();
   if (page === "admin_reports") renderAdminReports();
+  if (page === "profile") renderProfile();
 
   setupReportExport();
 }
@@ -2158,6 +2260,152 @@ async function triggerWeeklyReportViaN8n() {
     );
   } finally {
     setButtonLoading(btn, false);
+  }
+}
+
+/* ================= 7. HALAMAN PROFIL & HAK AKSES AKUN (ADMIN VS USER) ================= */
+async function renderProfile() {
+  if (!currentUser) {
+    showLoginPage();
+    return;
+  }
+
+  const displayName = getCurrentDisplayName();
+  const email = currentUser.email || "-";
+  const initials = getUserInitials(displayName, email);
+  const roleTitle = isAdminUser ? "Administrator Sistem" : "Pengguna (Calon Mahasiswa)";
+  const roleDesc = isAdminUser
+    ? "Akun ini memiliki akses penuh ke seluruh fitur pengguna, seeding data Firestore, analitik aktivitas user, dan otomatisasi laporan mingguan n8n."
+    : "Akun ini dapat menggunakan seluruh fitur analitik PMB Polimedia, Kalkulator Simulasi Peluang, dan Chatbot AI Assistant.";
+
+  const permissions = [
+    { label: "Dashboard Ringkasan, Tahapan Seleksi, Jalur & Tabel 16 Prodi", allowed: true },
+    { label: "Kalkulator Simulasi Peluang & Riwayat Simulasi Pribadi", allowed: true },
+    { label: "Chatbot AI Assistant (Terhubung n8n & Tersimpan di Firestore)", allowed: true },
+    { label: "Menu Khusus Laporan Analitik Aktivitas Semua Pengguna", allowed: isAdminUser },
+    { label: "Otomatisasi Laporan Mingguan n8n Schedule + Kirim Email Admin", allowed: isAdminUser },
+    { label: "Sinkronisasi / Seed Data PMB ke Cloud Firestore", allowed: isAdminUser }
+  ];
+
+  const permissionItemsHtml = permissions
+    .map(
+      (p) => `
+        <li class="permission-item ${p.allowed ? "" : "locked"}">
+          <span>${escapeHtml(p.label)}</span>
+          <span class="${p.allowed ? "pill-pass" : "badge-neutral"}">
+            ${p.allowed ? "Aktif" : "Khusus Admin"}
+          </span>
+        </li>
+      `
+    )
+    .join("");
+
+  app.innerHTML = `
+    <section class="profile-hero-card ${isAdminUser ? "is-admin" : "is-user"}">
+      <div class="profile-hero-left">
+        <div class="profile-avatar-lg ${isAdminUser ? "user-avatar-admin" : "user-avatar-user"}">
+          ${escapeHtml(initials)}
+        </div>
+        <div>
+          <span class="profile-role-tag ${isAdminUser ? "admin" : "user"}">
+            ${isAdminUser ? "ADMIN • HAK AKSES PENUH" : "USER • AKUN STANDAR"}
+          </span>
+          <h1 style="font-size:22px; margin:0 0 4px; color:#ffffff;">${escapeHtml(displayName)}</h1>
+          <p style="font-size:13px; color:rgba(255,255,255,0.82); margin:0;">${escapeHtml(email)}</p>
+        </div>
+      </div>
+
+      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        ${isAdminUser
+          ? `<button type="button" id="btnProfileGoAdmin" class="btn-primary" style="background:#f59e0b; border:none;">Buka Laporan Admin</button>`
+          : `<button type="button" id="btnProfileGoCalc" class="btn-secondary">Buka Kalkulator Simulasi</button>`
+        }
+      </div>
+    </section>
+
+    <section class="two-col-grid">
+      <div class="card">
+        <h2 class="card-title">Informasi Profil Akun</h2>
+        <p class="card-subtitle">${escapeHtml(roleDesc)}</p>
+
+        <form id="profileUpdateForm" class="auth-form">
+          <div class="form-group">
+            <label for="profileNameInput">Nama Lengkap</label>
+            <input type="text" id="profileNameInput" value="${escapeHtml(displayName)}" required />
+          </div>
+          <div class="form-group">
+            <label>Email Terdaftar</label>
+            <input type="email" value="${escapeHtml(email)}" disabled style="background:#f1f5f9; color:var(--text-muted);" />
+          </div>
+          <div class="form-group">
+            <label>Peran Akun (Role)</label>
+            <input type="text" value="${escapeHtml(roleTitle)}" disabled style="background:#f1f5f9; color:var(--text-muted); font-weight:600;" />
+          </div>
+          <div class="form-group">
+            <label>Firebase User ID (UID)</label>
+            <input type="text" value="${escapeHtml(currentUser.uid)}" disabled style="background:#f1f5f9; color:var(--text-muted); font-size:12px;" />
+          </div>
+          <button type="submit" id="btnSaveProfileName" class="btn-primary">Simpan Perubahan Nama</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Hak Akses &amp; Aktivitas Akun Anda</h2>
+        <p class="card-subtitle">Perbandingan fitur yang tersedia untuk peran <strong>${isAdminUser ? "Admin" : "User"}</strong>.</p>
+
+        <div id="profilePersonalStats" style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
+          <span class="badge-neutral">Memuat statistik pribadi...</span>
+        </div>
+
+        <ul class="permission-list">
+          ${permissionItemsHtml}
+        </ul>
+      </div>
+    </section>
+  `;
+
+  const goAdminBtn = document.getElementById("btnProfileGoAdmin");
+  if (goAdminBtn) goAdminBtn.onclick = () => renderPage("admin_reports");
+
+  const goCalcBtn = document.getElementById("btnProfileGoCalc");
+  if (goCalcBtn) goCalcBtn.onclick = () => renderPage("calculator");
+
+  const profileForm = document.getElementById("profileUpdateForm");
+  if (profileForm) {
+    profileForm.onsubmit = async function (e) {
+      e.preventDefault();
+      const input = document.getElementById("profileNameInput");
+      const saveBtn = document.getElementById("btnSaveProfileName");
+      const newName = input ? input.value.trim() : "";
+      if (!newName) return;
+
+      try {
+        setButtonLoading(saveBtn, true, "Menyimpan...");
+        const updatedName = await updateUserProfileName(currentUser, newName);
+        if (!currentUserProfile) currentUserProfile = {};
+        currentUserProfile.full_name = updatedName;
+        updateRoleBasedUI();
+        alert("Nama profil berhasil diperbarui di Firebase!");
+        renderProfile();
+      } catch (err) {
+        alert("Gagal menyimpan nama profil: " + getFriendlyFirebaseError(err));
+      } finally {
+        setButtonLoading(saveBtn, false);
+      }
+    };
+  }
+
+  // Muat statistik simulasi pribadi akun ini
+  const statsBox = document.getElementById("profilePersonalStats");
+  if (statsBox && currentUser) {
+    const requestedUid = currentUser.uid;
+    const sims = await getUserSimulationsFromFirestore(requestedUid, 50);
+    if (!currentUser || currentUser.uid !== requestedUid) return;
+    statsBox.innerHTML = `
+      <span class="pill-pass">Role Aktif: ${isAdminUser ? "ADMIN" : "USER"}</span>
+      <span class="badge-neutral">Total Simulasi Pribadi: <strong>${sims.length}</strong></span>
+      <span class="badge-neutral">Autentikasi: <strong>Firebase Auth</strong></span>
+    `;
   }
 }
 
