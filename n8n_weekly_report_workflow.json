@@ -1,0 +1,296 @@
+{
+  "name": "EduFunnel - Laporan Mingguan Admin (Schedule + Gmail + Firestore)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "node-schedule-weekly",
+      "name": "Schedule Mingguan (Senin 08:00)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "laporan-mingguan-edufunnel",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook-manual",
+      "name": "Webhook Manual Admin",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        440
+      ],
+      "webhookId": "laporan-mingguan-edufunnel"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first()?.json || {};\nconst body = input.body || {};\nconst isManual = body.trigger_source === 'admin_manual' || body.action === 'generate_weekly_report';\n\nreturn [\n  {\n    json: {\n      trigger_source: isManual ? 'admin_manual' : 'n8n_schedule',\n      days: typeof body.days === 'number' ? body.days : 7,\n      requested_by: body.requested_by || 'n8n Schedule Automation'\n    }\n  }\n];"
+      },
+      "id": "node-set-meta",
+      "name": "Siapkan Parameter Laporan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://edufunnel-polimedia.vercel.app/api/weekly-report?days={{ $json.days }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-admin-secret",
+              "value": "GANTI_DENGAN_ADMIN_REPORT_SECRET_ANDA"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-get-analytics",
+      "name": "Ambil Data Analitik (Vercel API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Berikut adalah data aktivitas pengguna EduFunnel Polimedia untuk periode {{ $json.analytics.period_label }}:\n\n{{ JSON.stringify($json.analytics, null, 2) }}\n\nSusun Laporan Eksekutif Mingguan dalam Bahasa Indonesia yang rapi, singkat, dan langsung bisa dibaca Admin PMB Polimedia dengan struktur:\n### 1. Ringkasan Aktivitas Mingguan\n### 2. Program Studi Terfavorit di Kalkulator Simulasi\n### 3. Minat Prodi & Kata Kunci Terbanyak di Chatbot AI\n### 4. Aktivitas Klik & Pencarian Pengguna\n### 5. Rekomendasi Strategis Minggu Depan (3 poin konkret)\n\nJika ada angka yang masih 0, jelaskan dengan sopan bahwa belum ada aktivitas pada kategori tersebut minggu ini.",
+        "options": {
+          "systemMessage": "Kamu adalah Analis Data PMB Politeknik Negeri Media Kreatif (Polimedia). Tugasmu menyusun laporan periodik mingguan yang akurat berdasarkan data JSON yang diberikan, tanpa mengarang angka baru."
+        }
+      },
+      "id": "node-ai-agent",
+      "name": "AI Agent Laporan Mingguan",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        940,
+        340
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-flash-lite-latest",
+        "options": {}
+      },
+      "id": "node-gemini-model",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        940,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Siapkan Parameter Laporan').first().json;\nconst apiData = $('Ambil Data Analitik (Vercel API)').first().json;\nconst aiRaw = $input.first()?.json || {};\nconst summaryAi = String(aiRaw.output || aiRaw.text || 'Laporan mingguan berhasil dibuat.').trim();\nconst analytics = apiData.analytics || {};\nconst title = apiData.report_title || 'Laporan Mingguan EduFunnel Polimedia';\nconst recipientEmail = apiData.recipient_email || 'edufunnelpolimedia@gmail.com';\n\nconst htmlBody = summaryAi\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/^###\\s+(.+)$/gm, '<h3 style=\"color:#0f172a;margin:16px 0 6px;\">$1</h3>')\n  .replace(/\\*\\*(.+?)\\*\\*/g, '<strong>$1</strong>')\n  .replace(/\\n/g, '<br>');\n\nconst emailHtml = `\n  <div style=\"font-family:Arial,sans-serif;max-width:680px;margin:0 auto;color:#334155;line-height:1.6;\">\n    <div style=\"background:#0f172a;color:#ffffff;padding:18px 22px;border-radius:10px 10px 0 0;\">\n      <h2 style=\"margin:0;font-size:18px;\">${title}</h2>\n      <p style=\"margin:4px 0 0;font-size:12px;color:#cbd5e1;\">Otomatisasi Laporan Mingguan EduFunnel Polimedia (n8n + Firebase + Gemini AI)</p>\n    </div>\n    <div style=\"padding:20px 22px;border:1px solid #e2e8f0;border-top:none;border-radius:0 0 10px 10px;background:#ffffff;\">\n      <div style=\"display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px;font-size:13px;\">\n        <span><strong>Pengguna Aktif:</strong> ${analytics.total_active_users ?? 0}</span> |\n        <span><strong>Kalkulator:</strong> ${analytics.total_simulations ?? 0}</span> |\n        <span><strong>Chat AI:</strong> ${analytics.total_chat_questions ?? 0}</span> |\n        <span><strong>Total Event:</strong> ${analytics.total_activities ?? 0}</span>\n      </div>\n      <hr style=\"border:none;border-top:1px solid #e2e8f0;margin:12px 0;\" />\n      <div>${htmlBody}</div>\n      <hr style=\"border:none;border-top:1px solid #e2e8f0;margin:18px 0 10px;\" />\n      <p style=\"font-size:12px;color:#64748b;\">Buka Dashboard Admin EduFunnel di <a href=\"https://edufunnel-polimedia.vercel.app\">edufunnel-polimedia.vercel.app</a> untuk melihat grafik detailnya.</p>\n    </div>\n  </div>\n`;\n\nreturn [\n  {\n    json: {\n      title,\n      period_days: analytics.period_days ?? meta.days ?? 7,\n      period_label: analytics.period_label || '7 Hari Terakhir',\n      period_start: analytics.period_start || '',\n      period_end: analytics.period_end || new Date().toISOString(),\n      trigger_source: meta.trigger_source || 'n8n_schedule',\n      summary_ai: summaryAi,\n      metrics: analytics,\n      recipient_email: recipientEmail,\n      created_by: meta.requested_by || 'n8n Schedule Automation',\n      email_subject: `[EduFunnel] ${title}`,\n      email_html: emailHtml\n    }\n  }\n];"
+      },
+      "id": "node-format-report",
+      "name": "Format Payload & Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.recipient_email }}",
+        "subject": "={{ $json.email_subject }}",
+        "message": "={{ $json.email_html }}",
+        "options": {}
+      },
+      "id": "node-send-gmail",
+      "name": "Kirim Email Laporan (Gmail)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1460,
+        340
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://edufunnel-polimedia.vercel.app/api/weekly-report",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-admin-secret",
+              "value": "GANTI_DENGAN_ADMIN_REPORT_SECRET_ANDA"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: $('Format Payload & Email').first().json.title, period_days: $('Format Payload & Email').first().json.period_days, period_label: $('Format Payload & Email').first().json.period_label, period_start: $('Format Payload & Email').first().json.period_start, period_end: $('Format Payload & Email').first().json.period_end, trigger_source: $('Format Payload & Email').first().json.trigger_source, summary_ai: $('Format Payload & Email').first().json.summary_ai, metrics: $('Format Payload & Email').first().json.metrics, email_sent: !$json.error, recipient_email: $('Format Payload & Email').first().json.recipient_email, created_by: $('Format Payload & Email').first().json.created_by }) }}",
+        "options": {}
+      },
+      "id": "node-save-firestore",
+      "name": "Simpan Laporan ke Firestore (Vercel API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1720,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, report_id: $json.report_id || null, title: $json.title || '', message: 'Laporan mingguan berhasil dibuat oleh AI Gemini, disimpan ke Dashboard Admin, dan dikirim ke Email Admin.' }) }}",
+        "options": {}
+      },
+      "id": "node-respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1960,
+        340
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Schedule Mingguan (Senin 08:00)": {
+      "main": [
+        [
+          {
+            "node": "Siapkan Parameter Laporan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Manual Admin": {
+      "main": [
+        [
+          {
+            "node": "Siapkan Parameter Laporan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Siapkan Parameter Laporan": {
+      "main": [
+        [
+          {
+            "node": "Ambil Data Analitik (Vercel API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ambil Data Analitik (Vercel API)": {
+      "main": [
+        [
+          {
+            "node": "AI Agent Laporan Mingguan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent Laporan Mingguan",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent Laporan Mingguan": {
+      "main": [
+        [
+          {
+            "node": "Format Payload & Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Payload & Email": {
+      "main": [
+        [
+          {
+            "node": "Kirim Email Laporan (Gmail)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Kirim Email Laporan (Gmail)": {
+      "main": [
+        [
+          {
+            "node": "Simpan Laporan ke Firestore (Vercel API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simpan Laporan ke Firestore (Vercel API)": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta"
+  }
+}

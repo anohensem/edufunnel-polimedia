@@ -22,7 +22,7 @@ service cloud.firestore {
       );
     }
 
-    // 1. Profil Pengguna (menggantikan tabel `profiles` Supabase)
+    // 1. Profil Pengguna (role: "user" atau "admin")
     match /profiles/{userId} {
       allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
       allow create: if isSignedIn()
@@ -39,13 +39,12 @@ service cloud.firestore {
     }
 
     // 2. Data Analitik PMB Polimedia (metadata, yearly_datasets, prodi_list)
-    // Semua user yang sudah login boleh membaca; hanya Admin yang boleh menulis/seed
     match /edufunnel_data/{docId} {
       allow read: if isSignedIn();
       allow write: if isAdmin();
     }
 
-    // 3. Riwayat Kalkulator Simulasi Peluang per User
+    // 3. Riwayat Kalkulator Simulasi Peluang per User (Admin boleh membaca semua untuk laporan)
     match /simulations/{simulationId} {
       allow read: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
@@ -55,7 +54,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
     }
 
-    // 4. Riwayat Percakapan Chatbot AI per User
+    // 4. Riwayat Percakapan Chatbot AI per User (Admin boleh membaca semua untuk analisis kata kunci)
     match /chat_sessions/{sessionId} {
       allow read: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
@@ -63,6 +62,18 @@ service cloud.firestore {
         && resource.data.uid == request.auth.uid
         && request.resource.data.uid == request.auth.uid;
       allow delete: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+    }
+
+    // 5. Log Aktivitas Klik, Pencarian & Interaksi User (hanya Admin yang boleh membaca)
+    match /user_activities/{activityId} {
+      allow read: if isAdmin();
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    // 6. Arsip Laporan Periodik Mingguan (otomatisasi n8n Schedule & trigger manual Admin)
+    match /weekly_reports/{reportId} {
+      allow read, write: if isAdmin();
     }
   }
 }

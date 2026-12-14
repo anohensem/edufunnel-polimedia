@@ -11,8 +11,18 @@ import {
   getUserSimulationsFromFirestore,
   loadLatestChatSessionFromFirestore,
   saveChatSessionToFirestore,
-  deleteChatSessionFromFirestore
+  deleteChatSessionFromFirestore,
+  getCurrentUserIdToken,
+  logUserActivity,
+  fetchAdminAnalyticsDataset,
+  fetchWeeklyReportsFromFirestore,
+  deleteWeeklyReportFromFirestore
 } from "./firebase-service.js";
+import {
+  detectProdisInText,
+  extractKeywordsFromText,
+  buildAdminAnalyticsSummary
+} from "./analytics-utils.js";
 
 let appData = null;
 let monthlyChart = null;
@@ -25,6 +35,9 @@ let isAdminUser = false;
 let dataSourceStatus = "local_fallback";
 let chatLoadedFromCloud = false;
 let isManualLoginFlow = false;
+let adminAnalyticsRangeDays = 7;
+let lastTrackedPage = null;
+let prodiSearchDebounceTimer = null;
 
 /* ================= ELEMENTS ================= */
 const registerPage = document.getElementById("registerPage");
@@ -39,12 +52,18 @@ const logoutButton = document.getElementById("logoutButton");
 const channelFilter = document.getElementById("channelFilter");
 const channelFilterWrap = document.getElementById("channelFilterWrap");
 const dateFilter = document.getElementById("dateFilter");
+const topbarFilters = document.getElementById("topbarFilters");
 const topbarBreadcrumb = document.getElementById("topbarBreadcrumb");
 const sidebar = document.getElementById("sidebar");
 const sidebarOverlay = document.getElementById("sidebarOverlay");
 const openSidebarBtn = document.getElementById("openSidebarBtn");
 const closeSidebarBtn = document.getElementById("closeSidebarBtn");
 const floatingAiBtn = document.getElementById("floatingAiBtn");
+const adminNavSection = document.getElementById("adminNavSection");
+const sidebarUserCard = document.getElementById("sidebarUserCard");
+const sidebarUserName = document.getElementById("sidebarUserName");
+const sidebarUserEmail = document.getElementById("sidebarUserEmail");
+const sidebarUserRoleBadge = document.getElementById("sidebarUserRoleBadge");
 
 const PAGE_TITLES = {
   overview: "Dashboard Ringkasan",
@@ -52,8 +71,42 @@ const PAGE_TITLES = {
   chatbot: "EduFunnel AI Assistant",
   funnel: "Tahapan Seleksi",
   channel: "Perbandingan Jalur",
-  table: "Tabel Tahun & 16 Prodi"
+  table: "Tabel Tahun & 16 Prodi",
+  admin_reports: "Laporan Analitik & Otomatisasi Admin"
 };
+
+function updateRoleBasedUI() {
+  if (adminNavSection) {
+    adminNavSection.classList.toggle("hidden", !isAdminUser);
+  }
+  if (sidebarUserCard) {
+    if (currentUser) {
+      sidebarUserCard.classList.remove("hidden");
+      const displayName =
+        (currentUserProfile && currentUserProfile.full_name) ||
+        currentUser.displayName ||
+        (isAdminUser ? "Admin Polimedia" : "Pengguna");
+      if (sidebarUserName) sidebarUserName.textContent = displayName;
+      if (sidebarUserEmail) sidebarUserEmail.textContent = currentUser.email || "-";
+      if (sidebarUserRoleBadge) {
+        sidebarUserRoleBadge.textContent = isAdminUser ? "ADMIN" : "USER";
+        sidebarUserRoleBadge.className = isAdminUser ? "role-badge-admin" : "role-badge-user";
+      }
+    } else {
+      sidebarUserCard.classList.add("hidden");
+    }
+  }
+}
+
+function trackActivity(eventType, payload = {}) {
+  if (!currentUser || !isFirebaseConfigured()) return;
+  const role = isAdminUser ? "admin" : "user";
+  logUserActivity(currentUser, role, {
+    event_type: eventType,
+    page: payload.page || currentPage,
+    ...payload
+  });
+}
 
 if (floatingAiBtn) {
   floatingAiBtn.addEventListener("click", function () {
@@ -185,6 +238,7 @@ if (loginForm) {
         alert("Selamat datang di EduFunnel Polimedia!");
       }
       loginForm.reset();
+      updateRoleBasedUI();
       showDashboardPage();
     } catch (err) {
       alert("Login gagal: " + getFriendlyFirebaseError(err));
@@ -207,6 +261,9 @@ if (logoutButton) {
     currentUserProfile = null;
     isAdminUser = false;
     chatLoadedFromCloud = false;
+    lastTrackedPage = null;
+    currentPage = "overview";
+    updateRoleBasedUI();
     sessionStorage.removeItem(CHAT_STORAGE_KEY);
     sessionStorage.removeItem(CHAT_SESSION_KEY);
     closeMobileSidebar();
@@ -375,12 +432,19 @@ function setupFilters() {
   if (channelFilter) {
     channelFilter.onchange = function () {
       currentChannel = channelFilter.value;
+      trackActivity("filter_change", {
+        jalur: currentChannel,
+        metadata: { filter: "jalur", value: currentChannel }
+      });
       renderPage(currentPage);
     };
   }
   if (dateFilter) {
     dateFilter.onchange = function () {
       currentDateRange = dateFilter.value;
+      trackActivity("filter_change", {
+        metadata: { filter: "periode", value: currentDateRange }
+      });
       renderPage(currentPage);
     };
   }
@@ -388,6 +452,10 @@ function setupFilters() {
 
 /* ================= RENDER HALAMAN UTAMA ================= */
 function renderPage(page) {
+  // Proteksi role: hanya Admin yang boleh membuka halaman Laporan Analitik Admin
+  if (page === "admin_reports" && !isAdminUser) {
+    page = "overview";
+  }
   currentPage = page;
 
   if (monthlyChart) {
@@ -399,14 +467,19 @@ function renderPage(page) {
     topbarBreadcrumb.textContent = PAGE_TITLES[page] || "Dashboard";
   }
 
+  // Sembunyikan filter topbar PMB pada halaman khusus Admin Reports
+  if (topbarFilters) {
+    topbarFilters.style.display = page === "admin_reports" ? "none" : "flex";
+  }
+
   // Sembunyikan filter jalur global di halaman Kalkulator agar tidak bentrok dengan input jalur kalkulator
   if (channelFilterWrap) {
     channelFilterWrap.style.display = page === "calculator" ? "none" : "flex";
   }
 
-  // Sembunyikan tombol floating saat berada di halaman Chatbot AI
+  // Sembunyikan tombol floating saat berada di halaman Chatbot AI atau Laporan Admin
   if (floatingAiBtn) {
-    floatingAiBtn.classList.toggle("hidden", page === "chatbot");
+    floatingAiBtn.classList.toggle("hidden", page === "chatbot" || page === "admin_reports");
   }
 
   // Sinkronkan status aktif sidebar
@@ -414,12 +487,19 @@ function renderPage(page) {
     el.classList.toggle("active", el.dataset.page === page);
   });
 
+  // Catat klik/kunjungan halaman (hindari duplikasi jika halaman yang sama dirender ulang)
+  if (page !== "admin_reports" && page !== lastTrackedPage) {
+    lastTrackedPage = page;
+    trackActivity("page_view", { page });
+  }
+
   if (page === "overview") renderOverview();
   if (page === "calculator") renderCalculator();
   if (page === "chatbot") renderChatbot();
   if (page === "funnel") renderFunnelDepth();
   if (page === "channel") renderChannelAnalysis();
   if (page === "table") renderDataTable();
+  if (page === "admin_reports") renderAdminReports();
 
   setupReportExport();
 }
@@ -868,6 +948,18 @@ function renderDataTable() {
       document.querySelectorAll("#prodiTable tbody tr.prodi-row").forEach(function (row) {
         row.style.display = row.textContent.toLowerCase().includes(keyword) ? "" : "none";
       });
+
+      if (prodiSearchDebounceTimer) clearTimeout(prodiSearchDebounceTimer);
+      if (keyword.length >= 2) {
+        prodiSearchDebounceTimer = setTimeout(function () {
+          trackActivity("prodi_search", {
+            page: "table",
+            query_text: keyword,
+            detected_prodis: detectProdisInText(keyword),
+            keywords: extractKeywordsFromText(keyword)
+          });
+        }, 850);
+      }
     });
   }
 }
@@ -1076,6 +1168,13 @@ function setupCalculatorForm() {
           n8n_sent: n8nSent
         });
         statusFirestore = " • Riwayat tersimpan di Firebase Firestore.";
+        trackActivity("calculator_submit", {
+          page: "calculator",
+          prodi: prodiName,
+          detected_prodis: [prodiName],
+          jalur,
+          metadata: { nilai: nilaiInput, peluang_lolos: peluangLolos }
+        });
         loadSimulationHistoryUI();
       }
     } catch (fsErr) {
@@ -1204,6 +1303,10 @@ function setupReportExport() {
     btn.onclick = function () {
       const type = btn.dataset.exportType;
       btn.closest(".export-menu").hidden = true;
+      trackActivity("report_export", {
+        page: currentPage,
+        metadata: { format: type, periode: currentDateRange, jalur: currentChannel }
+      });
       const m = getMetricsByRangeAndChannel(currentDateRange, currentChannel);
 
       if (type === "json") {
@@ -1327,8 +1430,13 @@ function escapeHtml(str) {
 
 function formatAiReply(text) {
   let safe = escapeHtml(text);
+  safe = safe.replace(/^###\s+(.+)$/gm, "<h4>$1</h4>");
+  safe = safe.replace(/^##\s+(.+)$/gm, "<h4>$1</h4>");
   safe = safe.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  safe = safe.replace(/^\*\s+(.+)$/gm, "• $1");
+  safe = safe.replace(/^-\s+(.+)$/gm, "• $1");
   safe = safe.replace(/\n/g, "<br>");
+  safe = safe.replace(/<\/h4><br>/g, "</h4>");
   return safe;
 }
 
@@ -1450,7 +1558,14 @@ function renderChatMessagesList(messages) {
 
     container.querySelectorAll(".suggestion-chip").forEach(btn => {
       btn.addEventListener("click", function () {
-        sendChatMessage(btn.dataset.suggestion);
+        const suggestion = btn.dataset.suggestion;
+        trackActivity("suggestion_click", {
+          page: "chatbot",
+          query_text: suggestion,
+          detected_prodis: detectProdisInText(suggestion),
+          keywords: extractKeywordsFromText(suggestion)
+        });
+        sendChatMessage(suggestion);
       });
     });
     return;
@@ -1577,12 +1692,19 @@ async function sendChatMessage(text, isRetry = false) {
 
   const messages = getChatMessages();
   if (!isRetry) {
+    const cleanText = text.trim();
     messages.push({
       role: "user",
-      content: text.trim(),
+      content: cleanText,
       time: getCurrentTimeLabel()
     });
     saveChatMessages(messages);
+    trackActivity("chatbot_question", {
+      page: "chatbot",
+      query_text: cleanText,
+      detected_prodis: detectProdisInText(cleanText),
+      keywords: extractKeywordsFromText(cleanText)
+    });
   }
 
   renderChatMessagesList(messages);
@@ -1649,6 +1771,372 @@ async function sendChatMessage(text, isRetry = false) {
   }
 }
 
+/* ================= 6. HALAMAN LAPORAN ANALITIK & OTOMATISASI ADMIN ================= */
+function renderRankBarsMarkup(items, unitLabel = "kali", colorClass = "") {
+  if (!items || !items.length) {
+    return `<div class="empty-state-box">Belum ada data aktivitas pada periode ini.</div>`;
+  }
+  const maxVal = Math.max(...items.map((i) => i.count), 1);
+  return `
+    <div class="rank-list">
+      ${items
+        .map((item, idx) => {
+          const pct = Math.max(8, Math.round((item.count / maxVal) * 100));
+          return `
+            <div class="rank-row">
+              <div class="rank-row-head">
+                <strong>${idx + 1}. ${escapeHtml(item.name)}</strong>
+                <span><b>${item.count.toLocaleString("id-ID")}</b> ${escapeHtml(unitLabel)}</span>
+              </div>
+              <div class="rank-bar-bg">
+                <div class="rank-bar-fill ${colorClass}" style="width:${pct}%"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+function renderKeywordCloudMarkup(items) {
+  if (!items || !items.length) {
+    return `<div class="empty-state-box">Belum ada kata kunci yang tercatat pada periode ini.</div>`;
+  }
+  return `
+    <div class="keyword-cloud">
+      ${items
+        .map(
+          (item) => `
+            <span class="keyword-chip">
+              <span>${escapeHtml(item.name)}</span>
+              <span class="kw-count">${item.count}</span>
+            </span>
+          `
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+function renderAdminReports() {
+  if (!isAdminUser) {
+    renderPage("overview");
+    return;
+  }
+
+  app.innerHTML = `
+    <header class="page-header">
+      <div class="page-kicker">Portal Khusus Admin • Firebase Firestore + n8n Schedule</div>
+      <h1>Laporan Analitik &amp; Otomatisasi Mingguan</h1>
+      <p class="page-desc">
+        Pantau minat Program Studi dari Kalkulator Simulasi, pertanyaan &amp; kata kunci terbanyak di Chatbot AI, serta arsip laporan mingguan otomatis dari <strong>n8n on a Schedule</strong> (dikirim juga ke Email Admin).
+      </p>
+    </header>
+
+    <div class="admin-toolbar">
+      <div class="filter-group">
+        <label for="adminRangeSelect">Rentang Analitik Live</label>
+        <select id="adminRangeSelect" class="filter-select">
+          <option value="7" ${adminAnalyticsRangeDays === 7 ? "selected" : ""}>7 Hari Terakhir (Mingguan)</option>
+          <option value="30" ${adminAnalyticsRangeDays === 30 ? "selected" : ""}>30 Hari Terakhir (Bulanan)</option>
+          <option value="0" ${adminAnalyticsRangeDays === 0 ? "selected" : ""}>Keseluruhan Waktu</option>
+        </select>
+      </div>
+
+      <div class="admin-toolbar-actions">
+        <button type="button" id="btnRefreshAdminAnalytics" class="btn-secondary">Muat Ulang Data</button>
+        <button type="button" id="btnTriggerWeeklyReport" class="btn-primary">
+          Generate Laporan Mingguan (n8n + Email)
+        </button>
+      </div>
+    </div>
+
+    <div id="adminReportStatusBanner" class="info-banner hidden" style="margin-bottom:18px;"></div>
+
+    <div id="adminAnalyticsContent">
+      <div class="card">
+        <p style="color:var(--text-muted); font-size:13.5px;">Memuat data analitik aktivitas pengguna dari Firebase Firestore...</p>
+      </div>
+    </div>
+
+    <section class="card" style="margin-top:20px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:14px;">
+        <div>
+          <h2 class="card-title" style="margin-bottom:2px;">Arsip Laporan Periodik Mingguan (n8n Schedule &amp; AI Gemini)</h2>
+          <p class="card-subtitle" style="margin-bottom:0;">
+            Jadwal otomatis: setiap <strong>Senin 08:00 WIB</strong> via n8n Schedule Trigger -> dianalisis AI Gemini -> disimpan ke Firestore &amp; dikirim ke Email Admin.
+          </p>
+        </div>
+        <span class="badge-neutral">Koleksi: weekly_reports</span>
+      </div>
+      <div id="weeklyReportsArchive">
+        <p style="color:var(--text-muted); font-size:13px;">Memuat arsip laporan mingguan...</p>
+      </div>
+    </section>
+  `;
+
+  const rangeSelect = document.getElementById("adminRangeSelect");
+  if (rangeSelect) {
+    rangeSelect.onchange = function () {
+      adminAnalyticsRangeDays = Number(rangeSelect.value);
+      loadAdminReportsData();
+    };
+  }
+
+  const refreshBtn = document.getElementById("btnRefreshAdminAnalytics");
+  if (refreshBtn) {
+    refreshBtn.onclick = function () {
+      loadAdminReportsData();
+    };
+  }
+
+  const triggerBtn = document.getElementById("btnTriggerWeeklyReport");
+  if (triggerBtn) {
+    triggerBtn.onclick = triggerWeeklyReportViaN8n;
+  }
+
+  loadAdminReportsData();
+}
+
+function showAdminBanner(htmlText, isError = false) {
+  const banner = document.getElementById("adminReportStatusBanner");
+  if (!banner) return;
+  banner.classList.remove("hidden");
+  banner.style.borderLeftColor = isError ? "#dc2626" : "#16a34a";
+  banner.style.background = isError ? "#fef2f2" : "#f0fdf4";
+  banner.innerHTML = htmlText;
+}
+
+async function loadAdminReportsData() {
+  const analyticsContainer = document.getElementById("adminAnalyticsContent");
+  const archiveContainer = document.getElementById("weeklyReportsArchive");
+  if (!analyticsContainer || !archiveContainer) return;
+
+  try {
+    const [dataset, weeklyReports] = await Promise.all([
+      fetchAdminAnalyticsDataset(),
+      fetchWeeklyReportsFromFirestore(15)
+    ]);
+
+    const summary = buildAdminAnalyticsSummary({
+      ...dataset,
+      days: adminAnalyticsRangeDays
+    });
+
+    const jalurPills = (summary.top_calculator_jalur || [])
+      .map((j) => `<span class="badge-neutral">Jalur ${escapeHtml(j.name)}: <strong>${j.count}</strong></span>`)
+      .join(" ");
+
+    const recentQuestionsHtml = (summary.sample_questions || []).length
+      ? `
+        <ul style="margin:10px 0 0 18px; font-size:13px; color:var(--text-secondary); display:flex; flex-direction:column; gap:6px;">
+          ${summary.sample_questions.slice(0, 6).map((q) => `<li>"${escapeHtml(q)}"</li>`).join("")}
+        </ul>
+      `
+      : `<div class="empty-state-box" style="margin-top:8px;">Belum ada pertanyaan Chatbot AI pada periode ini.</div>`;
+
+    analyticsContainer.innerHTML = `
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Pengguna Aktif / Terdaftar</div>
+          <div class="kpi-value">${summary.total_active_users} <span style="font-size:14px; color:var(--text-muted);">/ ${summary.total_registered_users}</span></div>
+          <div class="kpi-meta">${escapeHtml(summary.period_label)}</div>
+        </div>
+        <div class="kpi-card kpi-pass">
+          <div class="kpi-label">Penggunaan Kalkulator</div>
+          <div class="kpi-value text-pass">${summary.total_simulations.toLocaleString("id-ID")}</div>
+          <div class="kpi-meta">Simulasi peluang dijalankan</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Pertanyaan Chatbot AI</div>
+          <div class="kpi-value" style="color:var(--accent);">${summary.total_chat_questions.toLocaleString("id-ID")}</div>
+          <div class="kpi-meta">Interaksi tanya-jawab user</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Total Klik &amp; Pencarian</div>
+          <div class="kpi-value">${summary.total_activities.toLocaleString("id-ID")}</div>
+          <div class="kpi-meta">Event terekam di Firestore</div>
+        </div>
+      </section>
+
+      <section class="two-col-grid" style="margin-bottom:20px;">
+        <div class="card">
+          <h2 class="card-title">Prodi Paling Banyak Disimulasikan (Kalkulator)</h2>
+          <p class="card-subtitle">Jumlah penggunaan kalkulator peluang berdasarkan Program Studi.</p>
+          ${jalurPills ? `<div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px;">${jalurPills}</div>` : ""}
+          ${renderRankBarsMarkup(summary.top_calculator_prodi, "simulasi")}
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">Prodi Paling Diminati &amp; Ditanyakan di Chatbot</h2>
+          <p class="card-subtitle">Deteksi otomatis dari pertanyaan Chatbot AI dan pencarian user.</p>
+          ${renderRankBarsMarkup(summary.top_chatbot_prodi, "sebutan", "green")}
+        </div>
+      </section>
+
+      <section class="two-col-grid">
+        <div class="card">
+          <h2 class="card-title">Kata Kunci Terbanyak Ditanyakan ke Chatbot</h2>
+          <p class="card-subtitle">Topik &amp; keyword populer yang sering ditanyakan calon mahasiswa.</p>
+          ${renderKeywordCloudMarkup(summary.top_chatbot_keywords)}
+
+          <hr class="divider" />
+          <h3 style="font-size:13.5px; font-weight:600; margin-bottom:8px;">Kata Kunci Pencarian Tabel 16 Prodi</h3>
+          ${renderKeywordCloudMarkup(summary.top_search_keywords)}
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">Aktivitas Klik Menu &amp; Contoh Pertanyaan Terbaru</h2>
+          <p class="card-subtitle">Halaman/fitur yang paling sering diakses user pada periode ini.</p>
+          ${renderRankBarsMarkup(summary.top_pages, "klik", "amber")}
+
+          <hr class="divider" />
+          <h3 style="font-size:13.5px; font-weight:600; margin-bottom:4px;">Contoh Pertanyaan Terbaru ke Chatbot</h3>
+          ${recentQuestionsHtml}
+        </div>
+      </section>
+    `;
+
+    renderWeeklyReportsArchiveUI(archiveContainer, weeklyReports);
+  } catch (err) {
+    console.error("Gagal memuat analitik admin:", err);
+    analyticsContainer.innerHTML = `
+      <div class="info-banner">
+        <strong>Gagal memuat data analitik Admin:</strong> ${escapeHtml(getFriendlyFirebaseError(err))}
+        <br />Pastikan file <code>firestore.rules</code> terbaru (termasuk koleksi <code>user_activities</code> dan <code>weekly_reports</code>) sudah di-<b>Publish</b> di Firebase Console.
+      </div>
+    `;
+  }
+}
+
+function renderWeeklyReportsArchiveUI(container, reports) {
+  if (!reports || !reports.length) {
+    container.innerHTML = `
+      <div class="empty-state-box">
+        Belum ada arsip laporan mingguan dari n8n.<br />
+        Klik tombol <strong>Generate Laporan Mingguan (n8n + Email)</strong> di atas untuk membuat laporan pertama sekaligus menguji alur otomatisasi n8n!
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = `
+    <div class="weekly-report-list">
+      ${reports
+        .map((rep) => {
+          const waktu =
+            rep.created_at && rep.created_at.toDate
+              ? rep.created_at.toDate().toLocaleString("id-ID", { dateStyle: "long", timeStyle: "short" })
+              : rep.created_at_ms
+                ? new Date(rep.created_at_ms).toLocaleString("id-ID", { dateStyle: "long", timeStyle: "short" })
+                : "-";
+          const triggerLabel =
+            rep.trigger_source === "admin_manual"
+              ? "Trigger Manual Admin"
+              : "Otomatis Jadwal Mingguan (n8n)";
+          const emailBadge = rep.email_sent
+            ? `<span class="pill-pass">Email Terkirim (${escapeHtml(rep.recipient_email || "Admin")})</span>`
+            : `<span class="badge-neutral">Tersimpan di Dashboard</span>`;
+          const m = rep.metrics || {};
+
+          return `
+            <article class="weekly-report-item">
+              <div class="weekly-report-header">
+                <div>
+                  <div class="weekly-report-title">${escapeHtml(rep.title || "Laporan Mingguan EduFunnel")}</div>
+                  <div class="weekly-report-meta">
+                    <span>Dibuat: ${escapeHtml(waktu)}</span>
+                    <span>•</span>
+                    <span>${escapeHtml(triggerLabel)}</span>
+                    ${m.total_simulations !== undefined ? `<span>• Kalkulator: <b>${m.total_simulations}</b></span>` : ""}
+                    ${m.total_chat_questions !== undefined ? `<span>• Chat AI: <b>${m.total_chat_questions}</b></span>` : ""}
+                  </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  ${emailBadge}
+                  <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:12px;" data-export-weekly-pdf="${escapeHtml(rep.id)}">Unduh PDF</button>
+                  <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:12px; color:var(--fail);" data-delete-weekly-report="${escapeHtml(rep.id)}">Hapus</button>
+                </div>
+              </div>
+              <div class="weekly-report-body">
+                ${formatAiReply(rep.summary_ai || "Tidak ada ringkasan AI.")}
+              </div>
+            </article>
+          `;
+        })
+        .join("")}
+    </div>
+  `;
+
+  container.querySelectorAll("[data-export-weekly-pdf]").forEach((btn) => {
+    btn.onclick = function () {
+      const rep = reports.find((r) => r.id === btn.dataset.exportWeeklyPdf);
+      if (!rep || !window.jspdf) return;
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF();
+      doc.setFontSize(14);
+      doc.text(rep.title || "Laporan Mingguan EduFunnel", 14, 18);
+      doc.setFontSize(10);
+      const plainText = String(rep.summary_ai || "").replace(/\*\*/g, "").replace(/###\s*/g, "");
+      const lines = doc.splitTextToSize(plainText, 180);
+      doc.text(lines, 14, 30);
+      doc.save(`laporan-mingguan-edufunnel-${rep.id.slice(0, 6)}.pdf`);
+    };
+  });
+
+  container.querySelectorAll("[data-delete-weekly-report]").forEach((btn) => {
+    btn.onclick = async function () {
+      const id = btn.dataset.deleteWeeklyReport;
+      if (!confirm("Hapus arsip laporan mingguan ini dari Firestore?")) return;
+      try {
+        await deleteWeeklyReportFromFirestore(id);
+        loadAdminReportsData();
+      } catch (err) {
+        alert("Gagal menghapus laporan: " + getFriendlyFirebaseError(err));
+      }
+    };
+  });
+}
+
+async function triggerWeeklyReportViaN8n() {
+  const btn = document.getElementById("btnTriggerWeeklyReport");
+  if (!btn || !currentUser || !isAdminUser) return;
+
+  try {
+    setButtonLoading(btn, true, "Menghubungi n8n & Gemini AI...");
+    const idToken = await getCurrentUserIdToken();
+    if (!idToken) throw new Error("Token autentikasi tidak ditemukan. Silakan login ulang.");
+
+    const resp = await fetch("/api/trigger-weekly-report", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`
+      },
+      body: JSON.stringify({ days: adminAnalyticsRangeDays || 7 })
+    });
+
+    const data = await resp.json();
+    if (!resp.ok || !data.success) {
+      throw new Error(data.error || "Gagal memicu workflow laporan mingguan di n8n.");
+    }
+
+    showAdminBanner(
+      `<strong>Berhasil!</strong> ${escapeHtml(data.message || "Laporan mingguan telah dibuat oleh n8n dan disimpan ke Firestore.")}`,
+      false
+    );
+    await loadAdminReportsData();
+  } catch (err) {
+    showAdminBanner(
+      `<strong>Gagal menjalankan otomatisasi laporan n8n:</strong> ${escapeHtml(err.message)}`,
+      true
+    );
+  } finally {
+    setButtonLoading(btn, false);
+  }
+}
+
 /* ================= INIT (FIREBASE AUTH LISTENER) ================= */
 function initApp() {
   showFirebaseConfigNoticeIfNeeded();
@@ -1666,12 +2154,16 @@ function initApp() {
       currentUserProfile = profile;
       isAdminUser = isAdmin;
       chatLoadedFromCloud = false;
+      updateRoleBasedUI();
       showDashboardPage();
     } else {
       currentUser = null;
       currentUserProfile = null;
       isAdminUser = false;
       chatLoadedFromCloud = false;
+      lastTrackedPage = null;
+      currentPage = "overview";
+      updateRoleBasedUI();
       showLoginPage();
     }
   });

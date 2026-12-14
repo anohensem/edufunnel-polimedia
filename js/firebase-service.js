@@ -397,3 +397,96 @@ export async function deleteChatSessionFromFirestore(sessionId) {
     console.warn("Gagal menghapus riwayat chat di Firestore:", err);
   }
 }
+
+/* ================= TOKEN AUTH & TRACKING AKTIVITAS USER ================= */
+
+export async function getCurrentUserIdToken() {
+  if (!isFirebaseConfigured()) return null;
+  const { auth } = getFirebaseInstances();
+  if (!auth.currentUser) return null;
+  return await auth.currentUser.getIdToken();
+}
+
+/**
+ * Mencatat klik menu, pencarian prodi, pertanyaan chatbot, dan interaksi user ke `user_activities`.
+ * Bersifat non-blocking agar tidak mengganggu performa UI.
+ */
+export async function logUserActivity(user, userRole, eventPayload = {}) {
+  if (!isFirebaseConfigured() || !user) return null;
+  try {
+    const { db } = getFirebaseInstances();
+    const docRef = await addDoc(collection(db, "user_activities"), {
+      uid: user.uid,
+      user_email: user.email || "",
+      user_role: userRole || "user",
+      event_type: eventPayload.event_type || "interaction",
+      page: eventPayload.page || "",
+      prodi: eventPayload.prodi || null,
+      detected_prodis: Array.isArray(eventPayload.detected_prodis) ? eventPayload.detected_prodis : [],
+      jalur: eventPayload.jalur || null,
+      keywords: Array.isArray(eventPayload.keywords) ? eventPayload.keywords : [],
+      query_text: eventPayload.query_text ? String(eventPayload.query_text).slice(0, 220) : null,
+      metadata: eventPayload.metadata || {},
+      created_at_ms: Date.now(),
+      created_at: serverTimestamp()
+    });
+    return docRef.id;
+  } catch (err) {
+    console.warn("Tracking aktivitas dilewati:", err);
+    return null;
+  }
+}
+
+/* ================= ANALITIK & ARSIP LAPORAN MINGGUAN (KHUSUS ADMIN) ================= */
+
+export async function fetchAdminAnalyticsDataset() {
+  const { db } = getFirebaseInstances();
+  const [simsSnap, chatsSnap, actsSnap, profilesSnap] = await Promise.all([
+    getDocs(collection(db, "simulations")),
+    getDocs(collection(db, "chat_sessions")),
+    getDocs(collection(db, "user_activities")),
+    getDocs(collection(db, "profiles"))
+  ]);
+
+  const toArray = (snap) => {
+    const list = [];
+    snap.forEach((d) => list.push({ id: d.id, ...d.data() }));
+    return list;
+  };
+
+  return {
+    simulations: toArray(simsSnap),
+    chatSessions: toArray(chatsSnap),
+    activities: toArray(actsSnap),
+    profiles: toArray(profilesSnap)
+  };
+}
+
+export async function fetchWeeklyReportsFromFirestore(maxItems = 15) {
+  if (!isFirebaseConfigured()) return [];
+  try {
+    const { db } = getFirebaseInstances();
+    const snap = await getDocs(collection(db, "weekly_reports"));
+    const reports = [];
+    snap.forEach((docSnap) => {
+      reports.push({ id: docSnap.id, ...docSnap.data() });
+    });
+
+    reports.sort((a, b) => {
+      const timeA = a.created_at?.toMillis ? a.created_at.toMillis() : (a.created_at_ms || 0);
+      const timeB = b.created_at?.toMillis ? b.created_at.toMillis() : (b.created_at_ms || 0);
+      return timeB - timeA;
+    });
+
+    return reports.slice(0, maxItems);
+  } catch (err) {
+    console.warn("Gagal memuat arsip laporan mingguan dari Firestore:", err);
+    return [];
+  }
+}
+
+export async function deleteWeeklyReportFromFirestore(reportId) {
+  if (!isFirebaseConfigured() || !reportId) return;
+  const { db } = getFirebaseInstances();
+  await deleteDoc(doc(db, "weekly_reports", reportId));
+}

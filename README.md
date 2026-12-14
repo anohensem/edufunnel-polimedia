@@ -13,11 +13,12 @@ EduFunnel adalah dashboard analitik & prediksi peluang penerimaan mahasiswa baru
   - `chat_sessions` — riwayat percakapan Chatbot AI per user
 - **AI & Automation**: n8n Webhook (`N8N_WEBHOOK_URL` & `N8N_CHAT_WEBHOOK_URL` di Vercel Environment Variables)
 
-## Setup Firebase
+## Setup Firebase & Otomatisasi Admin
 
-Untuk panduan lengkap langkah demi langkah (membuat project Firebase, mengaktifkan Auth & Firestore, memasang Security Rules, seeding data awal, hingga deploy ke Vercel), baca file:
+Untuk panduan lengkap langkah demi langkah, baca file berikut:
 
-- **[FIREBASE_MIGRATION.md](./FIREBASE_MIGRATION.md)**
+- **[FIREBASE_MIGRATION.md](./FIREBASE_MIGRATION.md)** — Setup Firebase Auth, Cloud Firestore, Security Rules, dan deploy Vercel.
+- **[ADMIN_AUTOMATION_GUIDE.md](./ADMIN_AUTOMATION_GUIDE.md)** — Setup pembagian role Admin vs User, tracking aktivitas user, import workflow **`n8n_weekly_report_workflow.json`**, dan laporan mingguan otomatis ke Dashboard Admin + Gmail.
 
 Ringkasan cepat:
 1. Isi konfigurasi Web App Firebase Anda di `js/firebase-config.js`.

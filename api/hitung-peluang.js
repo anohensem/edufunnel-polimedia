@@ -19,7 +19,10 @@ module.exports = async function handler(req, res) {
     try {
       const response = await fetch(webhookUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "ngrok-skip-browser-warning": "true"
+        },
         body: JSON.stringify(payload)
       });
       n8nTerhubung = response.ok;
